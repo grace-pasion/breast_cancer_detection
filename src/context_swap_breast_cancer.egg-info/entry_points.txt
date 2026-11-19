@@ -1,0 +1,2 @@
+[console_scripts]
+context-swap = context_swap.cli:main

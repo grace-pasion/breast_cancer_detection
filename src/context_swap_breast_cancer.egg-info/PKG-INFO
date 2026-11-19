@@ -1,0 +1,129 @@
+Metadata-Version: 2.4
+Name: context-swap-breast-cancer
+Version: 0.1.0
+Summary: Context-swap SimCLR experiments on Camelyon17-WILDS
+Requires-Python: >=3.10
+Description-Content-Type: text/markdown
+Requires-Dist: numpy>=1.24
+Requires-Dist: Pillow>=10.0
+Requires-Dist: scikit-learn>=1.4
+Requires-Dist: torch>=2.2
+Requires-Dist: wilds>=2.0.0
+Provides-Extra: dev
+Requires-Dist: pytest>=8.0; extra == "dev"
+Requires-Dist: ruff>=0.5; extra == "dev"
+
+# Context-Swap Learning for Breast Cancer Detection
+
+This project implements the experiments in
+[`CS674_Final_Project_Proposal.pdf`](./CS674_Final_Project_Proposal.pdf). It
+compares a ResNet-18 tumor classifier with three SimCLR-pretrained classifiers
+on the public Camelyon17-WILDS lymph-node histopathology dataset.
+
+The goal is to test whether keeping an image's labeled center fixed while
+changing its surrounding tissue makes a classifier less sensitive to hospital-
+specific context. This is a research experiment, **not a medical device or
+diagnostic tool**.
+
+## Experiments
+
+The default run trains all four proposed variants:
+
+1. **`baseline`** — ResNet-18 trained from scratch with tumor labels.
+2. **`simclr`** — ordinary SimCLR pretraining, then supervised tumor training.
+3. **`same-hospital`** — SimCLR positives pair an image with one whose outer
+   ring comes from a different image in the same training hospital.
+4. **`cross-hospital`** — SimCLR positives pair an image with one whose outer
+   ring comes from a different training hospital.
+
+Each Camelyon17 image is 96 × 96 pixels. A context swap copies the original
+image's center 32 × 32 pixels exactly and replaces every pixel outside that
+center with pixels from a donor. Swaps are generated in memory; source data is
+never modified. Donors for training and context-sensitivity evaluation always
+come from the official training split.
+
+The official WILDS train, validation, and test splits are used as supplied.
+Labels are used only during classifier training. SimCLR pretraining uses image
+pairs, not tumor labels. Results report AUROC and average precision (AUPRC) on
+validation and test, plus mean absolute prediction change across several
+training-donor contexts for the same held-out center. If a split contains only
+one class, the AUROC is reported as `null` because it is undefined.
+
+## Setup
+
+Python 3.10 or newer is required. From this directory:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -e ".[dev]"
+```
+
+WILDS downloads Camelyon17 the first time it is run. The dataset is large;
+allow sufficient disk space and time. It is stored under `data/`, which is
+ignored by Git.
+
+## Run
+
+Run all four experiments, downloading the dataset if necessary:
+
+```bash
+context-swap --data-dir data --output-dir outputs
+```
+
+Or select experiments and adjust compute settings:
+
+```bash
+context-swap \
+  --variants baseline cross-hospital \
+  --pretrain-epochs 50 \
+  --classifier-epochs 20 \
+  --batch-size 128 \
+  --num-workers 4 \
+  --device auto
+```
+
+`--device auto` selects CUDA when available and CPU otherwise. To use an
+already-downloaded dataset without allowing another download, pass
+`--no-download`. The complete argument list is available with
+`context-swap --help`.
+
+The output directory contains:
+
+- `results.json` — configuration and validation/test metrics for each completed
+  variant; it is updated after each variant finishes.
+- `<variant>-simclr.pt` — SimCLR encoder and projection-head checkpoint for
+  pretrained variants.
+- `<variant>-classifier.pt` — final classifier checkpoint.
+
+## Tests
+
+Run the unit and CPU integration tests:
+
+```bash
+pytest
+```
+
+The tests use small in-memory image splits; they do not download Camelyon17.
+To check the command-line interface without starting a download:
+
+```bash
+context-swap --help
+```
+
+## Implementation notes
+
+- The ResNet-18 encoder is initialized from scratch; no external pretrained
+  weights are downloaded.
+- SimCLR uses two independently augmented views for ordinary pretraining. For
+  context-swap pretraining, the second view is formed by replacing the
+  surrounding ring before the same label-preserving flips, rotations, and
+  mild color jitter are applied.
+- The classifier is trained on the original training images and their
+  original tumor labels for every variant.
+- Hospital IDs are read from WILDS metadata. If the expected hospital field or
+  eligible donor group is missing, the program stops with an explicit error
+  rather than silently mixing splits or falling back to another sampling rule.
+- Training and evaluation are seeded for repeatability. GPU kernels and
+  multi-worker data loading can still introduce small run-to-run differences.

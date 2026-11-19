@@ -1,0 +1,3 @@
+TODO for CS674 Final Project
+1. Add sources for the final paper (what has previous been done, cite SimCLR, etc) - 4 hours of this 
+2. Add manually reviewing the dataset - 4 hours 
