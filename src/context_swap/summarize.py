@@ -94,9 +94,11 @@ def _assert_aligned(
 
 
 def _comparison_pairs(experiment_names: set[str]) -> list[tuple[str, str]]:
-    if "baseline" not in experiment_names:
-        raise ValueError("Every run must include the baseline experiment.")
-    pairs = [("baseline", name) for name in sorted(experiment_names - {"baseline"})]
+    pairs = (
+        [("baseline", name) for name in sorted(experiment_names - {"baseline"})]
+        if "baseline" in experiment_names
+        else []
+    )
     for comparison in sorted(experiment_names):
         suffix = "-hospital-projected"
         if comparison.endswith(suffix):

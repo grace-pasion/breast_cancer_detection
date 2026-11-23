@@ -33,7 +33,7 @@ from context_swap.data import (
 from context_swap.losses import nt_xent_loss
 from context_swap.metrics import binary_classification_metrics
 from context_swap.models import BinaryClassifier, ResNet18
-from context_swap.summarize import summarize_runs
+from context_swap.summarize import _comparison_pairs, summarize_runs
 from context_swap.train import _hospital_probe_split, run_experiment
 
 
@@ -658,6 +658,15 @@ def test_summarize_runs_writes_paired_metrics_and_checks_alignment(tmp_path: Pat
             tmp_path / "misaligned-summary",
             bootstrap_replicates=2,
         )
+
+
+def test_comparison_pairs_allow_projection_analysis_without_baseline() -> None:
+    assert _comparison_pairs(
+        {"simclr-frozen", "simclr-hospital-projected", "simclr-random-projected"}
+    ) == [
+        ("simclr-frozen", "simclr-hospital-projected"),
+        ("simclr-frozen", "simclr-random-projected"),
+    ]
 
 
 def test_summarize_runs_supports_exploratory_single_seed_reports(tmp_path: Path) -> None:

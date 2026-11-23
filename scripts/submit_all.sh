@@ -70,10 +70,17 @@ analysis_args=(
     "${RUN_NAME}"
     "${VARIANTS[@]}"
 )
-analysis_job_id="$(sbatch "${analysis_args[@]}")"
-analysis_job_id="${analysis_job_id%%;*}"
+if ! analysis_submission="$(sbatch "${analysis_args[@]}")"; then
+    echo "Could not submit the analysis job; training jobs remain submitted." >&2
+    echo "After training completes, submit scripts/analyze_run.slurm manually." >&2
+    trap - EXIT
+    exit 1
+fi
+analysis_job_id="${analysis_submission%%;*}"
 if [[ ! "${analysis_job_id}" =~ ^[0-9]+$ ]]; then
-    echo "Could not parse analysis job ID: ${analysis_job_id}" >&2
+    echo "Could not parse analysis job ID: ${analysis_submission}" >&2
+    echo "Training jobs remain submitted; submit scripts/analyze_run.slurm manually later." >&2
+    trap - EXIT
     exit 1
 fi
 submitted_jobs+=("${analysis_job_id}")
