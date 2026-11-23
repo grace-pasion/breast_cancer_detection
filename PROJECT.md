@@ -34,21 +34,23 @@ Its six implemented variants are:
 The ordinary, cross-hospital, hospital-diverse, and morphology-matched
 pretraining encoders are also compared with fine-tuning and frozen-encoder
 heads using no projection, a training-derived hospital direction, and a
-random direction. Prediction sidecars now retain ordered sample IDs, labels,
-hospital IDs, and probabilities for paired analysis. The multi-run summarizer
-checks run completeness, seed uniqueness, configuration equality, and
-prediction alignment before computing per-seed and mean/std results and
-paired bootstrap intervals. These code paths are implemented; full-scale
-training and multi-seed estimates remain to be run.
+random direction. Prediction sidecars retain ordered sample IDs, labels,
+hospital IDs, slide IDs, and probabilities for paired analysis. The multi-run
+summarizer checks run completeness, seed uniqueness, configuration equality,
+and prediction alignment before computing per-seed and mean/std results and
+paired slide-cluster bootstrap intervals. It resamples whole slides within
+each hospital and records the number of valid replicates. These code paths are
+implemented; full-scale training and multi-seed estimates remain to be run.
 
 The official split is retained: hospitals 0, 3, and 4 for training, hospital 1
 for out-of-distribution validation, and hospital 2 for test. Context donors
 come only from training. Cross-hospital donor hospitals are sampled uniformly;
 context-sensitivity donors are balanced across training hospitals. The
-`id_val` split is unused. Current reporting
-includes AUROC, AUPRC, and mean absolute prediction change across training-donor
-contexts. See the [README](./README.md) for run details and implementation
-constraints.
+`id_val` split is unused. Current reporting includes AUROC, AUPRC, Brier score,
+reliability diagnostics, and mean absolute prediction change across
+training-donor contexts. The analysis report also includes a training-only
+morphology-donor audit and slide-cluster bootstrap intervals. See the
+[README](./README.md) for run details and implementation constraints.
 
 ## Proposed additions
 
@@ -148,17 +150,18 @@ direct and easiest to compare with the current cross-hospital condition.
 
 The training scripts accept an explicit non-negative seed and retain the
 default of 42. Each validation/test prediction artifact saves stable WILDS
-sample IDs, labels, hospital IDs, and probabilities in dataset order. The
-multi-run summarizer refuses incomplete runs, duplicate seeds, mismatched
-configurations, or misaligned sample metadata. It emits per-seed metrics,
-mean/std across seeds, and paired bootstrap intervals for comparisons against
-the supervised baseline and for projection-versus-frozen-head contrasts.
-Bootstrap resampling is paired by resampling the same examples for each
-method within each selected seed. The analyzer also reports per-hospital
-metrics and creates a shareable HTML report with scalable SVG plots for
-performance, paired effects, hospital performance, and context sensitivity. A
-single completed run can be explored, but its intervals do not capture
-run-to-run seed variability.
+sample IDs, labels, hospital IDs, slide IDs, and probabilities in dataset
+order. The multi-run summarizer refuses incomplete runs, duplicate seeds,
+mismatched configurations, or misaligned sample metadata. It emits per-seed
+metrics, mean/std across seeds, and paired slide-cluster bootstrap intervals
+for comparisons against the supervised baseline and for
+projection-versus-frozen-head contrasts. Bootstrap resampling draws whole
+slides within each hospital and uses the same sampled patches for each method
+within a replicate. Replicates with undefined metrics are excluded and their
+valid count is reported. The analyzer also reports calibration and
+morphology-match diagnostics and creates a shareable HTML report with scalable
+SVG plots. A single completed run can be explored, but its intervals do not
+capture run-to-run seed variability.
 
 ### 2. RePe-style hospital-direction suppression
 
@@ -190,13 +193,36 @@ If not, substitute a method explicitly covered in class (for example, Model
 Soup) and explain why it tests the same research question. These methods use
 training hospital IDs only.
 
-### 4. Dataset review
+### 4. Dataset sanity check (training-only spot check)
 
-Manually inspect a small, preselected set of training-split examples and
-context-swap outputs to catch implementation artifacts (for example, seams,
-implausible stain shifts, or donor/center mismatches). Record the selection
-rule and observations; do not cherry-pick evaluation examples or use manual
-inspection to change test labels.
+A read-only metadata audit found the following official counts (negative /
+positive labels), after WILDS' final center-to-split remapping:
+
+| Split | Hospital | Negative | Positive | Total |
+|---|---:|---:|---:|---:|
+| Train | 0 | 26,686 | 26,739 | 53,425 |
+| Train | 3 | 58,436 | 58,523 | 116,959 |
+| Train | 4 | 65,924 | 66,128 | 132,052 |
+| `id_val` (unused) | 0 | 3,032 | 2,979 | 6,011 |
+| `id_val` (unused) | 3 | 6,483 | 6,396 | 12,879 |
+| `id_val` (unused) | 4 | 7,437 | 7,233 | 14,670 |
+| OOD validation | 1 | 17,452 | 17,452 | 34,904 |
+| Test | 2 | 42,527 | 42,527 | 85,054 |
+
+Thus, training contains 302,436 patches, unused `id_val` contains 33,560,
+OOD validation contains 34,904, and test contains 85,054.
+
+For a limited visual spot check, six deterministically selected training
+patches were reviewed: one for each of the three training hospitals and each
+tumor label, selected with seed 674. Six context swaps used donors from a
+different training hospital. A pixel check confirmed that each swapped patch
+preserved its source center exactly and changed pixels outside it. The square
+compositing boundary is visibly obvious in the reviewed examples; some patches
+also include low-tissue or background regions. These are implementation
+artifacts/limitations to report, not evidence that labels are visually
+obvious or that the swap is pathology-realistic. This six-image review is not
+expert relabeling, does not establish label correctness, and did not inspect
+any validation or test images.
 
 ## Comparison protocol
 
@@ -220,15 +246,24 @@ This difference-in-differences estimates whether hospital-direction
 projection has a different AUROC effect after cross-hospital context swapping
 than after ordinary SimCLR. A positive estimate means projection is more
 beneficial (or less harmful) with cross-hospital pretraining. Report the
-paired, label-stratified 95% bootstrap interval; with one seed, it describes
-example-sampling uncertainty only, not seed variability.
+paired 95% slide-cluster bootstrap interval and its valid-replicate count.
+Slides are resampled within hospital, with the same sampled slides used for
+every method in a replicate. With one seed, this interval describes
+slide-sampling uncertainty only, not seed variability or uncertainty across
+hospitals.
 
 Report, at minimum:
 
-- AUROC and AUPRC on the OOD validation and test hospitals.
-- Per-hospital results where applicable, plus worst-hospital performance.
+- AUROC, AUPRC, and Brier score on the OOD validation and test hospitals;
+  include reliability diagnostics for calibration.
+- Validation-hospital and test-hospital results separately. There is only one
+  held-out hospital in each split, so these results do not support a reliable
+  worst-case estimate over a population of hospitals.
 - The existing context-sensitivity metric, with its sampling procedure held
   fixed across methods.
+- The morphology-matched donor audit, compared with random donors from the
+  same non-source hospital; interpret the coarse 4 × 4 occupancy descriptor
+  only as a tissue-coverage proxy.
 - For direction suppression, hospital-probe accuracy before and after
   projection.
 - For the mechanism analysis, feature displacement under ring changes and its
@@ -250,15 +285,16 @@ for final evaluation.
 The current [time log](./time_log.csv) records three hours. To reach five
 logged hours, budget **two additional hours**:
 
-1. **1 hour — prior-work check:** find and read the closest work on
-   Camelyon17/WILDS, hospital generalization, stain augmentation, context
-   robustness, representation-direction removal, and combinations of
-   spatial/feature-level invariance. Record what is already known and refine
-   the novelty claim.
-2. **1 hour — method specification and pilot checks:** finalize the
-   factorial comparison, direction estimator, random-direction control, and
-   shared protocol; then sanity-check ring swaps and feature extraction on
-   training data.
+1. **1 hour — focused prior-work check:** the bibliography above is a starting
+   list, not a novelty search. Find and read the closest pathology/
+   histopathology work on hospital generalization, stain/context augmentation,
+   representation-direction removal, and combinations of spatial and
+   feature-level invariance. Record the closest methods and refine the novelty
+   claim only where the evidence supports it.
+2. **1 hour — result interpretation:** after submitted runs finish, analyze
+   their completed artifacts, verify the primary interaction and secondary
+   metrics, and fill the paper scaffold with actual results and deviations.
+   Do not modify code or configurations that pending jobs may consume.
 
 This two-hour plan is for research work, not a promise that full model training
 will finish within the five-hour total. Full-scale training and subsequent
@@ -277,15 +313,34 @@ supports that claim.
 
 ## Starting references
 
-- T. Chen et al. “A Simple Framework for Contrastive Learning of Visual
-  Representations.” ICML, 2020 (SimCLR).
-- P. W. Koh et al. “WILDS: A Benchmark of in-the-Wild Distribution Shifts.”
-  ICML, 2021 (benchmark and Camelyon17-WILDS).
-- S. Sagawa et al. “Distributionally Robust Neural Networks for Group Shifts:
-  On the Importance of Regularization for Worst-Case Generalization.” ICLR,
-  2020 (GroupDRO).
-- B. Sun and K. Saenko. “Deep CORAL: Correlation Alignment for Deep Domain
-  Adaptation.” ECCV Workshops, 2016 (CORAL).
-- C. Zou et al. “Representation Engineering: A Top-Down Approach to AI
-  Transparency.” 2023 (representation-engineering framing; verify the exact
-  method intended by the course’s “RePe” before citing it as the method).
+- P. Bandi et al. [“From Detection of Individual Metastases to Classification
+  of Lymph Node Status at the Patient Level: The CAMELYON17 Challenge”]
+  (https://doi.org/10.1109/TMI.2018.2867350), *IEEE Transactions on Medical
+  Imaging*, 2019. Dataset/challenge context.
+- T. Chen et al. [“A Simple Framework for Contrastive Learning of Visual
+  Representations”](https://proceedings.mlr.press/v119/chen20j.html), ICML,
+  2020. SimCLR.
+- P. W. Koh et al. [“WILDS: A Benchmark of In-the-Wild Distribution
+  Shifts”](https://proceedings.mlr.press/v139/koh21a.html), ICML, 2021.
+  Benchmark and Camelyon17-WILDS split context; hospital-shift evaluation is
+  not itself a novel contribution of this project.
+- K. Zhou et al. [“Domain Generalization: A
+  Survey”](https://doi.org/10.1109/TPAMI.2022.3195549), *IEEE Transactions on
+  Pattern Analysis and Machine Intelligence*, 2022. Broad domain-generalization
+  context; not a substitute for a focused pathology literature search.
+- S. Sagawa et al. [“Distributionally Robust Neural Networks for Group Shifts:
+  On the Importance of Regularization for Worst-Case
+  Generalization”](https://arxiv.org/abs/1911.08731), 2020. GroupDRO candidate.
+- B. Sun and K. Saenko. [“Deep CORAL: Correlation Alignment for Deep Domain
+  Adaptation”](https://arxiv.org/abs/1607.01719), 2016. CORAL candidate.
+- A. Zou et al. [“Representation Engineering: A Top-Down Approach to AI
+  Transparency”](https://arxiv.org/abs/2310.01405), 2023. This work is
+  LLM-focused; it motivates representation-direction language but is not the
+  same as this project's hospital-direction projection.
+
+The citations are also collected in [`references.bib`](./references.bib).
+This is a starting bibliography, not a systematic novelty review. Before
+making a novelty claim, search specifically for pathology and histopathology
+domain generalization, stain/context augmentation, hospital-invariant
+representations, and feature-direction suppression, then compare the closest
+methods and their evaluation protocols.

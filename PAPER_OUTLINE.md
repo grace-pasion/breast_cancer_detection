@@ -1,0 +1,131 @@
+# Paper outline
+
+## Working title
+
+**Do Spatial Context Swaps and Hospital-Direction Suppression Improve
+Out-of-Hospital Breast Cancer Detection?**
+
+## Abstract (write after the experiments)
+
+1. **Problem:** Camelyon17 patch classifiers may rely on hospital-specific
+   context that does not transfer to unseen hospitals.
+2. **Question:** Do spatial context swaps and training-derived
+   hospital-direction suppression improve out-of-hospital prediction, and do
+   their effects complement one another?
+3. **Methods:** Summarize the official WILDS split, the ResNet-18/SimCLR
+   conditions, the projection controls, the fixed training protocol, and the
+   primary interaction.
+4. **Results:** Insert the actual number of seeds, validation interaction and
+   slide-cluster interval, calibration results, and final held-out test
+   metrics. Do not write a result before its run completes.
+5. **Conclusion and limitation:** State only what the observed held-out
+   hospitals support; note that one validation hospital and one test hospital
+   cannot establish generalization across a broad hospital population.
+
+## 1. Introduction
+
+- Motivate distribution shift between hospitals in histopathology and why
+  relying on contextual cues can undermine transfer.
+- Introduce spatial context swapping and representation-level hospital
+  direction suppression as interventions at different levels.
+- State the study question: whether the interventions improve OOD performance
+  independently or interact.
+- List the contributions only after results and the focused related-work
+  search substantiate them. Do not claim either component is unprecedented.
+
+## 2. Related work
+
+- Camelyon17 challenge and the WILDS hospital-shift benchmark.
+- SimCLR and augmentation design for contrastive representations.
+- Hospital/domain generalization methods, including the class methods actually
+  implemented.
+- Representation engineering as inspiration for the hospital-direction
+  projection; explicitly distinguish this image-classification procedure from
+  LLM-focused RepE.
+- Compare the closest pathology-specific context, stain, and feature
+  suppression work before asserting a research gap.
+
+## 3. Methods
+
+### 3.1 Dataset and protocol
+
+Describe the official WILDS train hospitals (0, 3, 4), OOD validation hospital
+(1), and test hospital (2). State that `id_val` is unused, donors and direction
+estimation use training data only, and the test hospital is reserved for final
+evaluation.
+
+### 3.2 Compared methods
+
+Report the supervised baseline; SimCLR; same-hospital, cross-hospital,
+hospital-diverse, and morphology-matched context conditions; and the
+frozen-encoder heads with no projection, hospital-direction projection, and
+random-direction projection. Explain any missing or incomplete conditions.
+
+### 3.3 Primary estimand
+
+Use the preregistered validation-hospital AUROC interaction:
+
+`(cross-hospital-hospital-projected - cross-hospital-frozen) -
+(simclr-hospital-projected - simclr-frozen)`.
+
+Explain the sign convention and report its paired slide-cluster bootstrap
+interval and valid-replicate count. Treat it as a comparison of these
+conditions on this validation hospital, not an estimate of effects across
+hospitals.
+
+### 3.4 Secondary outcomes and diagnostics
+
+Report AUROC, AUPRC, Brier score, reliability diagrams, context sensitivity,
+hospital-probe accuracy, feature-displacement alignment, variance removed by
+projection, and the morphology-donor audit. Distinguish performance outcomes
+from mechanism and data-quality diagnostics.
+
+## 4. Experimental results
+
+Fill from completed result artifacts; retain all seeds and conditions.
+
+| Method / condition | Seeds completed | Validation AUROC | Test AUROC | Validation Brier | Test Brier |
+|---|---:|---:|---:|---:|---:|
+| Supervised baseline | — | — | — | — | — |
+| SimCLR, frozen head | — | — | — | — | — |
+| Cross-hospital, frozen head | — | — | — | — | — |
+| SimCLR + hospital projection | — | — | — | — | — |
+| Cross-hospital + hospital projection | — | — | — | — | — |
+
+For each metric, provide per-seed values and the across-seed mean and standard
+deviation. Keep slide-cluster bootstrap uncertainty separate from between-seed
+variation. Provide the primary interaction estimate and valid bootstrap
+replicate count in its own table or figure.
+
+## 5. Discussion
+
+- Answer the primary question using the validation interaction first, then
+  discuss consistency with secondary metrics.
+- Interpret calibration separately from discrimination; a lower Brier score
+  does not by itself establish better ranking or transfer.
+- Connect representation and context-sensitivity diagnostics to the proposed
+  mechanism without treating correlation as causation.
+- Discuss morphology-match results as a comparison of coarse tissue-occupancy
+  matching against random donors, not validated histomorphology matching.
+
+## 6. Limitations and reproducibility
+
+- Only one held-out validation hospital and one held-out test hospital are
+  available; do not make a broad hospital-population generalization claim.
+- The visual context-swap audit reviewed six training examples, not a
+  representative or expert-adjudicated pathology sample. The square seam is
+  visibly apparent and may introduce artifacts.
+- A one-seed interval reflects slide resampling, not seed variability.
+- Report the exact code/configuration, seeds, training budget, incomplete or
+  excluded runs, and the point at which the test hospital was evaluated.
+
+## Interpretation guardrails
+
+- Select and tune using training data and the validation hospital only.
+- Do not repeatedly inspect test results or use the test hospital to choose a
+  method.
+- If an interval includes zero, describe the evidence as inconclusive rather
+  than claiming no effect.
+- Report negative, null, and incomplete results; do not select only favorable
+  seeds or metrics.
+- Distinguish completed measurements from hypotheses and planned analyses.

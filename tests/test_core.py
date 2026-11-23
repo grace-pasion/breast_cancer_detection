@@ -695,7 +695,10 @@ def test_summarize_runs_writes_paired_metrics_and_checks_alignment(tmp_path: Pat
     ):
         ElementTree.parse(outputs[chart_key])
     with outputs["report"].open() as report:
-        assert "Held-out test performance" in report.read()
+        report_text = report.read()
+        assert "Held-out test performance" in report_text
+        assert "whole held-out slide clusters" in report_text
+        assert "valid count is reported" in report_text
     assert len(list(csv.DictReader(outputs["hospital_summary"].open()))) == 12
     assert len(list(csv.DictReader(outputs["calibration_summary"].open()))) > 0
     morphology_rows = list(csv.DictReader(outputs["morphology_match_quality"].open()))
@@ -731,6 +734,55 @@ def test_summarize_runs_writes_paired_metrics_and_checks_alignment(tmp_path: Pat
             tmp_path / "misaligned-slide-summary",
             bootstrap_replicates=2,
         )
+
+
+def test_summarize_runs_rejects_duplicate_seeds_and_configuration_mismatch(
+    tmp_path: Path,
+) -> None:
+    duplicate_runs = [tmp_path / "duplicate-1", tmp_path / "duplicate-2"]
+    for run_dir in duplicate_runs:
+        run_dir.mkdir()
+        _write_summary_run(run_dir, 42)
+
+    with pytest.raises(ValueError, match="unique integers"):
+        summarize_runs(duplicate_runs, tmp_path / "duplicate-summary", bootstrap_replicates=2)
+
+    mismatched_runs = [tmp_path / "config-42", tmp_path / "config-43"]
+    for run_dir, run_seed in zip(mismatched_runs, (42, 43)):
+        run_dir.mkdir()
+        _write_summary_run(run_dir, run_seed)
+    result_path = mismatched_runs[1] / "results.json"
+    result = json.loads(result_path.read_text())
+    result["configuration_by_variant"]["baseline"]["classifier_epochs"] = 2
+    result_path.write_text(json.dumps(result))
+
+    with pytest.raises(ValueError, match="different experiment configurations"):
+        summarize_runs(mismatched_runs, tmp_path / "config-summary", bootstrap_replicates=2)
+
+
+def test_summarize_runs_rejects_missing_and_invalid_prediction_artifacts(
+    tmp_path: Path,
+) -> None:
+    missing_run = tmp_path / "missing-artifact"
+    missing_run.mkdir()
+    _write_summary_run(missing_run, 42)
+    (missing_run / "simclr-test.npz").unlink()
+
+    with pytest.raises(ValueError, match="Prediction artifact does not exist"):
+        summarize_runs([missing_run], tmp_path / "missing-summary", bootstrap_replicates=2)
+
+    invalid_run = tmp_path / "invalid-probabilities"
+    invalid_run.mkdir()
+    _write_summary_run(invalid_run, 43)
+    prediction_path = invalid_run / "simclr-test.npz"
+    with np.load(prediction_path) as artifact:
+        prediction_data = {key: artifact[key] for key in artifact.files}
+    prediction_data["probabilities"] = prediction_data["probabilities"].copy()
+    prediction_data["probabilities"][0] = 1.1
+    np.savez_compressed(prediction_path, **prediction_data)
+
+    with pytest.raises(ValueError, match="finite values in \\[0, 1\\]"):
+        summarize_runs([invalid_run], tmp_path / "invalid-summary", bootstrap_replicates=2)
 
 
 def test_comparison_pairs_allow_projection_analysis_without_baseline() -> None:

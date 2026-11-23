@@ -10,6 +10,19 @@ changing its surrounding tissue makes a classifier less sensitive to hospital-
 specific context. This is a research experiment, **not a medical device or
 diagnostic tool**.
 
+## Contents
+
+- [Experiments](#experiments)
+- [Repository map](#repository-map)
+- [Setup](#setup)
+- [Prepare data on the CPU node](#prepare-data-on-the-cpu-node)
+- [Run locally](#run)
+- [Slurm training](#slurm-training)
+- [Tests and checks](#tests-and-checks)
+- [Implementation notes](#implementation-notes)
+- [Study proposal](./PROJECT.md)
+- [Paper outline](./PAPER_OUTLINE.md)
+
 ## Experiments
 
 The default run trains six pretraining families:
@@ -51,22 +64,51 @@ image pairs, not tumor labels; hospital IDs are used for training-only donor
 selection and hospital-direction analysis. Cross-hospital donor hospitals are
 sampled uniformly, not in proportion to hospital dataset size. Context-
 sensitivity donors are stratified evenly across training hospitals. Results
-report AUROC and average precision (AUPRC) on validation and test, plus
-prediction changes and representation cosine distances across those
-training-donor contexts for the same held-out center. If a split contains only
-one class, the AUROC is reported as `null` because it is undefined.
+report AUROC, average precision (AUPRC), and Brier score on validation and
+test, plus prediction changes and representation cosine distances across those
+training-donor contexts for the same held-out center. The analysis report also
+includes reliability and morphology-donor diagnostics. If a split contains
+only one class, the AUROC is reported as `null` because it is undefined.
+
+## Repository map
+
+- [`src/context_swap/data.py`](./src/context_swap/data.py) handles WILDS split
+  metadata, context swaps, and SimCLR pair datasets.
+- [`src/context_swap/train.py`](./src/context_swap/train.py) contains
+  pretraining, classifier training, evaluation, and prediction export.
+- [`models.py`](./src/context_swap/models.py),
+  [`losses.py`](./src/context_swap/losses.py),
+  [`metrics.py`](./src/context_swap/metrics.py), and
+  [`config.py`](./src/context_swap/config.py) define model and evaluation
+  building blocks.
+- [`aggregate.py`](./src/context_swap/aggregate.py),
+  [`analyze.py`](./src/context_swap/analyze.py), and
+  [`summarize.py`](./src/context_swap/summarize.py) combine completed runs and
+  produce reports.
+- [`scripts/`](./scripts) contains CPU data preparation and Slurm job scripts;
+  [`tests/test_core.py`](./tests/test_core.py) contains CPU unit and integration
+  tests.
+- [`PROJECT.md`](./PROJECT.md) describes the research direction;
+  [`PAPER_OUTLINE.md`](./PAPER_OUTLINE.md) provides a manuscript scaffold, and
+  [`references.bib`](./references.bib) collects starting citations.
+- [`pyproject.toml`](./pyproject.toml) defines dependencies and
+  [`uv.lock`](./uv.lock) locks their resolved versions.
 
 ## Setup
 
 Python 3.10 or newer is required. This environment's default `python` is
-3.9, so create the virtual environment with an explicit supported interpreter:
+3.9, so create a fresh virtual environment with an explicit supported
+interpreter:
 
 ```bash
 python3.11 -m venv .venv
 source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -e ".[dev]"
+uv sync --extra dev --locked
 ```
+
+For an install without `uv`, use `python -m pip install -e ".[dev]"`; pip does
+not consume `uv.lock`. Do not run environment setup or synchronization against
+the virtual environment used by active jobs.
 
 WILDS downloads Camelyon17 the first time it is run. The dataset is large;
 allow sufficient disk space and time. It is stored under `data/`, which is
@@ -159,6 +201,18 @@ bash scripts/submit_all.sh [run-name] [seed]
 
 This command submits jobs; it is intentionally separate from data preparation.
 Do not run it until the dataset is prepared and the experiment is approved.
+For future runs, record the exact checkout and Python environment before
+submission (`git rev-parse HEAD`, `git status --short`, `python --version`, and
+`python -m pip freeze`) alongside the run name. `results.json` stores the
+experiment configuration and seed, but not a complete environment snapshot.
+
+If jobs are already submitted from this checkout, leave their source files,
+configuration, Slurm scripts, Python environment, and output directories
+unchanged until the full `afterok` chain—including analysis—has finished.
+Queued jobs may read files from the checkout when they start. Documentation
+and tests do not alter the run; for other code work, use a separate
+worktree/copy and distinct output paths.
+
 For a selected subset of variants, aggregate and analyze the completed
 per-variant outputs with:
 
@@ -205,12 +259,13 @@ source/donor-hospital pair counts. These donor diagnostics are descriptive
 training-pool audits, not inferential tests or evidence of semantic histology
 matching.
 
-## Tests
+## Tests and checks
 
-Run the unit and CPU integration tests:
+Run the unit and CPU integration tests and check Python lint:
 
 ```bash
-CUDA_VISIBLE_DEVICES='' pytest
+CUDA_VISIBLE_DEVICES='' .venv/bin/python -m pytest
+.venv/bin/ruff check src tests
 ```
 
 The tests use small in-memory image splits; they do not download Camelyon17.
