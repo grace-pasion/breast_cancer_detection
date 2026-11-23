@@ -8,15 +8,22 @@ from typing import Any
 from context_swap.config import VARIANTS
 
 
-def aggregate_results(run_dir: Path) -> Path:
-    """Combine available per-family Slurm outputs into one comparison file."""
+def aggregate_results(run_dir: Path, variants: tuple[str, ...] = VARIANTS) -> Path:
+    """Combine selected per-family Slurm outputs into one comparison file."""
+    if not variants or len(set(variants)) != len(variants):
+        raise ValueError("Select one or more distinct variants.")
+    unknown_variants = set(variants) - set(VARIANTS)
+    if unknown_variants:
+        raise ValueError(f"Unknown variants: {sorted(unknown_variants)}")
+
     experiments: dict[str, Any] = {}
     configurations: dict[str, Any] = {}
     seed: int | None = None
+    shared_configuration: dict[str, Any] | None = None
     completed_variants: list[str] = []
     missing_variants: list[str] = []
 
-    for variant in VARIANTS:
+    for variant in variants:
         result_path = run_dir / variant / "results.json"
         if not result_path.is_file():
             missing_variants.append(variant)
@@ -28,6 +35,18 @@ def aggregate_results(run_dir: Path) -> Path:
             seed = result["seed"]
         elif result["seed"] != seed:
             raise ValueError("Variant results have different random seeds.")
+        configuration = result.get("configuration")
+        if not isinstance(configuration, dict):
+            raise TypeError(f"Missing configuration in {result_path}.")
+        comparable_configuration = {
+            key: value
+            for key, value in configuration.items()
+            if key not in {"seed", "output_dir", "variants"}
+        }
+        if shared_configuration is None:
+            shared_configuration = comparable_configuration
+        elif comparable_configuration != shared_configuration:
+            raise ValueError("Variant results have different experiment configurations.")
         family_experiments = result.get("experiments", {})
         if not family_experiments:
             raise ValueError(f"No experiment results found in {result_path}.")
@@ -65,6 +84,7 @@ def aggregate_results(run_dir: Path) -> Path:
             {
                 "dataset": "Camelyon17-WILDS",
                 "seed": seed,
+                "expected_variants": list(variants),
                 "complete": not missing_variants,
                 "completed_variants": completed_variants,
                 "missing_variants": missing_variants,
@@ -83,8 +103,15 @@ def aggregate_results(run_dir: Path) -> Path:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-dir", type=Path, required=True)
+    parser.add_argument(
+        "--variants",
+        nargs="+",
+        choices=VARIANTS,
+        default=list(VARIANTS),
+        help="Expected variant families for this run.",
+    )
     args = parser.parse_args()
-    result_path = aggregate_results(args.run_dir)
+    result_path = aggregate_results(args.run_dir, tuple(args.variants))
     print(f"Combined results written to {result_path}")
 
 

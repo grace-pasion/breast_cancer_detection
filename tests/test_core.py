@@ -7,6 +7,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 from typing import ClassVar
+from xml.etree import ElementTree
 
 import numpy as np
 import pytest
@@ -15,6 +16,7 @@ from torch.utils.data import Dataset
 
 import context_swap.data as context_data
 from context_swap.aggregate import aggregate_results
+from context_swap.analyze import analyze_run
 from context_swap.cli import main as cli_main
 from context_swap.config import ExperimentConfig
 from context_swap.data import (
@@ -310,13 +312,14 @@ def test_aggregate_results_combines_all_variants(tmp_path: Path) -> None:
 
 
 def test_aggregate_results_marks_incomplete_slurm_chains(tmp_path: Path) -> None:
-    for variant in (
+    selected_variants = (
         "baseline",
         "simclr",
         "same-hospital",
         "cross-hospital",
         "hospital-diverse",
-    ):
+    )
+    for variant in selected_variants:
         variant_dir = tmp_path / variant
         variant_dir.mkdir()
         (variant_dir / "results.json").write_text(
@@ -335,6 +338,12 @@ def test_aggregate_results_marks_incomplete_slurm_chains(tmp_path: Path) -> None
 
     assert combined["complete"] is False
     assert combined["missing_variants"] == ["morphology-matched"]
+
+    selected_path = aggregate_results(tmp_path, selected_variants)
+    selected = json.loads(selected_path.read_text())
+    assert selected["complete"] is True
+    assert selected["expected_variants"] == list(selected_variants)
+    assert selected["missing_variants"] == []
 
 
 def test_nt_xent_is_finite_and_differentiable() -> None:
@@ -564,7 +573,13 @@ def _write_summary_run(run_dir: Path, seed: int) -> None:
                 labels=labels,
                 probabilities=np.asarray(probabilities, dtype=np.float32),
             )
-            experiments[experiment_name][split_name] = {"predictions_file": filename}
+            experiments[experiment_name][split_name] = {
+                "predictions_file": filename,
+                "context_sensitivity": {
+                    "mean_absolute_probability_change": 0.1,
+                    "mean_feature_cosine_distance": 0.2,
+                },
+            }
     (run_dir / "results.json").write_text(
         json.dumps(
             {
@@ -617,6 +632,17 @@ def test_summarize_runs_writes_paired_metrics_and_checks_alignment(tmp_path: Pat
         for row in difference_rows
     )
     assert all(path.is_file() for path in outputs.values())
+    assert "context_validation" in outputs
+    for chart_key in (
+        "performance_validation",
+        "paired_validation",
+        "hospital_validation",
+        "context_validation",
+    ):
+        ElementTree.parse(outputs[chart_key])
+    with outputs["report"].open() as report:
+        assert "Held-out test performance" in report.read()
+    assert len(list(csv.DictReader(outputs["hospital_summary"].open()))) == 8
 
     with np.load(second_run / "simclr-test.npz") as artifact:
         np.savez_compressed(
@@ -632,3 +658,123 @@ def test_summarize_runs_writes_paired_metrics_and_checks_alignment(tmp_path: Pat
             tmp_path / "misaligned-summary",
             bootstrap_replicates=2,
         )
+
+
+def test_summarize_runs_supports_exploratory_single_seed_reports(tmp_path: Path) -> None:
+    run_dir = tmp_path / "run-42"
+    run_dir.mkdir()
+    _write_summary_run(run_dir, 42)
+
+    outputs = summarize_runs(
+        [run_dir],
+        tmp_path / "single-seed-summary",
+        bootstrap_replicates=5,
+    )
+
+    summary_rows = list(csv.DictReader(outputs["summary"].open()))
+    assert all(row["std"] == "" for row in summary_rows)
+    with outputs["report"].open() as report:
+        report_text = report.read()
+        assert "do not estimate seed variability" in report_text
+        assert "Primary comparison" in report_text
+
+
+def test_analyze_run_reports_primary_validation_auroc_interaction(tmp_path: Path) -> None:
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    labels = np.asarray([0, 0, 0, 0, 1, 1, 1, 1], dtype=np.int8)
+    sample_ids = np.arange(len(labels), dtype=np.int64)
+    experiment_scores = {
+        "baseline": [0.1, 0.2, 0.3, 0.4, 0.6, 0.7, 0.8, 0.9],
+        "simclr": [0.1, 0.2, 0.3, 0.4, 0.6, 0.7, 0.8, 0.9],
+        "simclr-frozen": [0.1, 0.2, 0.3, 0.4, 0.6, 0.7, 0.8, 0.9],
+        "simclr-hospital-projected": [0.1, 0.2, 0.3, 0.7, 0.4, 0.6, 0.8, 0.9],
+        "simclr-random-projected": [0.1, 0.2, 0.3, 0.4, 0.6, 0.7, 0.8, 0.9],
+        "same-hospital": [0.1, 0.2, 0.3, 0.4, 0.6, 0.7, 0.8, 0.9],
+        "cross-hospital": [0.1, 0.2, 0.3, 0.4, 0.6, 0.7, 0.8, 0.9],
+        "cross-hospital-frozen": [0.1, 0.2, 0.3, 0.4, 0.6, 0.7, 0.8, 0.9],
+        "cross-hospital-hospital-projected": [
+            0.1,
+            0.2,
+            0.7,
+            0.8,
+            0.4,
+            0.6,
+            0.9,
+            0.95,
+        ],
+        "cross-hospital-random-projected": [0.1, 0.2, 0.3, 0.4, 0.6, 0.7, 0.8, 0.9],
+        "hospital-diverse": [0.1, 0.2, 0.3, 0.4, 0.6, 0.7, 0.8, 0.9],
+    }
+    family_experiments = {
+        "baseline": ("baseline",),
+        "simclr": (
+            "simclr",
+            "simclr-frozen",
+            "simclr-hospital-projected",
+            "simclr-random-projected",
+        ),
+        "same-hospital": ("same-hospital",),
+        "cross-hospital": (
+            "cross-hospital",
+            "cross-hospital-frozen",
+            "cross-hospital-hospital-projected",
+            "cross-hospital-random-projected",
+        ),
+        "hospital-diverse": ("hospital-diverse",),
+    }
+    variants = tuple(family_experiments)
+    for variant, experiment_names in family_experiments.items():
+        variant_dir = run_dir / variant
+        variant_dir.mkdir()
+        results = {}
+        for experiment_name in experiment_names:
+            results[experiment_name] = {}
+            for split_name, hospital_id in (("validation", 1), ("test", 2)):
+                prediction_name = f"{experiment_name}-{split_name}.npz"
+                np.savez_compressed(
+                    variant_dir / prediction_name,
+                    sample_ids=sample_ids,
+                    hospital_ids=np.full(len(labels), hospital_id, dtype=np.int64),
+                    labels=labels,
+                    probabilities=np.asarray(experiment_scores[experiment_name]),
+                )
+                results[experiment_name][split_name] = {
+                    "predictions_file": prediction_name,
+                    "context_sensitivity": {},
+                }
+        (variant_dir / "results.json").write_text(
+            json.dumps(
+                {
+                    "dataset": "Camelyon17-WILDS",
+                    "seed": 42,
+                    "configuration": {
+                        "seed": 42,
+                        "variants": [variant],
+                        "output_dir": str(variant_dir),
+                        "pretrain_epochs": 50,
+                        "classifier_epochs": 20,
+                    },
+                    "experiments": results,
+                }
+            )
+        )
+
+    outputs = analyze_run(
+        run_dir,
+        variants=variants,
+        output_dir=tmp_path / "analysis",
+        bootstrap_replicates=20,
+        seed=3,
+    )
+
+    aggregated = json.loads(outputs["aggregated_results"].read_text())
+    primary_rows = list(csv.DictReader(outputs["primary_comparison"].open()))
+    assert aggregated["complete"] is True
+    assert len(primary_rows) == 1
+    assert primary_rows[0]["split"] == "validation"
+    assert primary_rows[0]["metric"] == "auroc"
+    assert float(primary_rows[0]["estimate"]) == pytest.approx(-0.125)
+    assert primary_rows[0]["n_seeds"] == "1"
+    with outputs["report"].open() as report:
+        assert "validation AUROC interaction" in report.read()

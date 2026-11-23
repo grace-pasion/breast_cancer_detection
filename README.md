@@ -140,11 +140,14 @@ The output directory contains:
 
 ## Slurm training
 
-The Slurm scripts use one L40S on `m13l` per pretraining family, allow up to
-three days per job, run the six families in an `afterok` chain, use the staged no-backup
+The Slurm scripts request one generic GPU from the `cs3` partition per
+pretraining family, allow up to five hours per job, run the six families in an
+`afterok` chain, use the staged no-backup
 dataset, and disable network access. Each variant writes to its own directory;
-the final job aggregates their metrics into `runs/<run-name>/results.json`.
-Each run uses one seed (default `42`); provide a seed as the second argument:
+an `afterok` CPU job then aggregates their metrics into
+`runs/<run-name>/results.json` and writes the analysis report under
+`runs/<run-name>/analysis/`. Each run uses one seed (default `42`); provide a
+seed as the second argument:
 
 After CPU data preparation and human approval to submit, queue the jobs
 with:
@@ -155,8 +158,19 @@ bash scripts/submit_all.sh [run-name] [seed]
 
 This command submits jobs; it is intentionally separate from data preparation.
 Do not run it until the dataset is prepared and the experiment is approved.
-For repeated runs, submit at least two unique seeds with distinct run names.
-After they finish, summarize aligned predictions and paired method differences:
+For a selected subset of variants, aggregate and analyze the completed
+per-variant outputs with:
+
+```bash
+python -m context_swap.analyze \
+  --run-dir /path/to/run \
+  --variants baseline simclr same-hospital cross-hospital hospital-diverse
+```
+
+Submit distinct run names for each seed. The analyzer accepts one completed run
+for an exploratory report; use multiple unique seeds to show run-to-run
+variation and estimate paired intervals that include seed resampling. After the
+runs finish, analyze aligned predictions:
 
 ```bash
 context-swap-summarize \
@@ -165,13 +179,21 @@ context-swap-summarize \
   --bootstrap-replicates 500
 ```
 
-The summary checks completion, unique seeds, matching configurations, and
-sample/label/hospital alignment before writing per-seed and mean/std CSVs,
-paired bootstrap confidence intervals, and AUROC SVG plots. Paired contrasts
-are each method against the supervised baseline, plus hospital/random
-projection against its matching frozen-encoder head. Bootstrap intervals
-resample seeds and, within each seed, stratify-resample the same examples for
-both methods.
+The analysis report checks completion, unique seeds, matching configurations,
+and sample/label/hospital alignment. It writes a local `analysis-report.html`,
+crisp SVG charts for validation/test performance, paired method effects,
+per-hospital performance, and context sensitivity, plus CSVs containing
+per-seed and mean/std results. Paired contrasts are each method against the
+supervised baseline, plus hospital/random projection against its matching
+frozen-encoder head. Bootstrap intervals resample seeds and, within each seed,
+stratify-resample the same examples for both methods. With one seed, intervals
+reflect example resampling only; they do not represent seed variability.
+The primary comparison is the validation AUROC interaction between
+cross-hospital context swapping and hospital-direction projection, using
+frozen-encoder heads. AUPRC, test metrics, per-hospital results, and context
+sensitivity are secondary; the test hospital is for final reporting, not
+method selection. `primary_comparison.csv` reports the paired
+label-stratified bootstrap interval for that interaction.
 
 ## Tests
 

@@ -13,6 +13,22 @@ from context_swap.metrics import binary_classification_metrics
 
 METRICS = ("auroc", "auprc")
 SPLITS = ("validation", "test")
+PRIMARY_SPLIT = "validation"
+PRIMARY_METRIC = "auroc"
+PRIMARY_EXPERIMENTS = (
+    "simclr-frozen",
+    "simclr-hospital-projected",
+    "cross-hospital-frozen",
+    "cross-hospital-hospital-projected",
+)
+PRIMARY_FORMULA = (
+    "(cross-hospital-hospital-projected - cross-hospital-frozen) - "
+    "(simclr-hospital-projected - simclr-frozen)"
+)
+
+
+def _scale(value: float, minimum: float, maximum: float, left: float, width: float) -> float:
+    return left + width * (value - minimum) / (maximum - minimum)
 
 
 def _normalized_configurations(result: dict[str, Any]) -> dict[str, Any]:
@@ -21,9 +37,7 @@ def _normalized_configurations(result: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("Aggregated results must include configuration_by_variant.")
     return {
         variant: {
-            key: value
-            for key, value in configuration.items()
-            if key not in {"seed", "output_dir"}
+            key: value for key, value in configuration.items() if key not in {"seed", "output_dir"}
         }
         for variant, configuration in sorted(configurations.items())
     }
@@ -86,12 +100,12 @@ def _comparison_pairs(experiment_names: set[str]) -> list[tuple[str, str]]:
     for comparison in sorted(experiment_names):
         suffix = "-hospital-projected"
         if comparison.endswith(suffix):
-            reference = f"{comparison[:-len(suffix)]}-frozen"
+            reference = f"{comparison[: -len(suffix)]}-frozen"
             if reference in experiment_names:
                 pairs.append((reference, comparison))
         suffix = "-random-projected"
         if comparison.endswith(suffix):
-            reference = f"{comparison[:-len(suffix)]}-frozen"
+            reference = f"{comparison[: -len(suffix)]}-frozen"
             if reference in experiment_names:
                 pairs.append((reference, comparison))
     return pairs
@@ -106,8 +120,7 @@ def _bootstrap_metric_distributions(
         raise ValueError("Bootstrap replicate count must be at least one.")
     experiment_names = sorted(per_seed_predictions[0])
     values = {
-        experiment_name: {metric: [] for metric in METRICS}
-        for experiment_name in experiment_names
+        experiment_name: {metric: [] for metric in METRICS} for experiment_name in experiment_names
     }
     seed_count = len(per_seed_predictions)
     for _ in range(replicates):
@@ -150,6 +163,62 @@ def _bootstrap_metric_distributions(
     }
 
 
+def _primary_interaction(
+    predictions: dict[int, dict[str, dict[str, dict[str, np.ndarray]]]],
+    bootstrap_by_split: dict[str, dict[str, dict[str, np.ndarray]]],
+) -> dict[str, Any] | None:
+    experiment_names = set(next(iter(predictions.values())))
+    if not set(PRIMARY_EXPERIMENTS).issubset(experiment_names):
+        return None
+
+    seed_interactions: list[float] = []
+    for seed_predictions in predictions.values():
+        scores: dict[str, float] = {}
+        for experiment_name in PRIMARY_EXPERIMENTS:
+            data = seed_predictions[experiment_name][PRIMARY_SPLIT]
+            metric = binary_classification_metrics(data["labels"], data["probabilities"])[
+                PRIMARY_METRIC
+            ]
+            if metric is None:
+                break
+            scores[experiment_name] = float(metric)
+        if len(scores) == len(PRIMARY_EXPERIMENTS):
+            seed_interactions.append(
+                (scores["cross-hospital-hospital-projected"] - scores["cross-hospital-frozen"])
+                - (scores["simclr-hospital-projected"] - scores["simclr-frozen"])
+            )
+    if not seed_interactions:
+        return None
+
+    distributions = bootstrap_by_split[PRIMARY_SPLIT]
+    required_distributions = [distributions[name][PRIMARY_METRIC] for name in PRIMARY_EXPERIMENTS]
+    if not required_distributions[0].size or any(
+        values.size != required_distributions[0].size for values in required_distributions[1:]
+    ):
+        return None
+    bootstrap_interactions = (
+        required_distributions[3]
+        - required_distributions[2]
+        - required_distributions[1]
+        + required_distributions[0]
+    )
+    lower, upper = np.quantile(bootstrap_interactions, [0.025, 0.975])
+    return {
+        "split": PRIMARY_SPLIT,
+        "metric": PRIMARY_METRIC,
+        "n_seeds": len(seed_interactions),
+        "estimate": float(np.mean(seed_interactions)),
+        "ci_95_lower": float(lower),
+        "ci_95_upper": float(upper),
+        "bootstrap_replicates": len(bootstrap_interactions),
+        "formula": PRIMARY_FORMULA,
+        "interpretation": (
+            "Positive values mean the hospital-direction projection has a more favorable "
+            "AUROC effect after cross-hospital context swapping than after ordinary SimCLR."
+        ),
+    }
+
+
 def _write_csv(path: Path, fieldnames: list[str], rows: list[dict[str, Any]]) -> None:
     with path.open("w", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=fieldnames)
@@ -157,53 +226,537 @@ def _write_csv(path: Path, fieldnames: list[str], rows: list[dict[str, Any]]) ->
         writer.writerows(rows)
 
 
-def _write_auroc_svg(path: Path, rows: list[dict[str, Any]], split_name: str) -> None:
-    plot_rows = [row for row in rows if row["split"] == split_name and row["metric"] == "auroc"]
-    width = 1000
-    row_height = 30
-    height = 80 + row_height * len(plot_rows)
-    left, right = 300, 930
-    plot_width = right - left
-    svg = [
+SEED_COLORS = (
+    "#0072B2",
+    "#E69F00",
+    "#009E73",
+    "#CC79A7",
+    "#D55E00",
+    "#56B4E9",
+    "#6F4E7C",
+    "#333333",
+)
+
+
+def _svg_start(width: int, height: int, title: str, subtitle: str) -> list[str]:
+    return [
         (
             f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
-            f'viewBox="0 0 {width} {height}">'
+            f'viewBox="0 0 {width} {height}" role="img">'
         ),
-        '<rect width="100%" height="100%" fill="white"/>',
+        '<rect width="100%" height="100%" fill="#fbfcfe"/>',
         (
-            f'<text x="{left}" y="28" font-family="sans-serif" font-size="18">'
-            f'{html.escape(split_name.title())} AUROC across seeds</text>'
+            "<style>text{font-family:Inter,Segoe UI,Arial,sans-serif;fill:#253247}"
+            ".title{font-size:23px;font-weight:700}.subtitle{font-size:12px;fill:#667085}"
+            ".facet{font-size:15px;font-weight:700}.label{font-size:11px}"
+            ".tick{font-size:10px;fill:#667085}.grid{stroke:#e6eaf0;stroke-width:1}"
+            ".axis{stroke:#9aa5b1;stroke-width:1}.zero{stroke:#8994a3;stroke-dasharray:4 4}"
+            "</style>"
         ),
+        f'<text class="title" x="30" y="34">{html.escape(title)}</text>',
+        f'<text class="subtitle" x="30" y="56">{html.escape(subtitle)}</text>',
     ]
-    for tick in range(0, 11, 2):
-        x = left + plot_width * tick / 10
-        svg.append(f'<line x1="{x:.1f}" y1="45" x2="{x:.1f}" y2="{height - 20}" stroke="#ddd"/>')
-        svg.append(
-            f'<text x="{x:.1f}" y="{height - 4}" text-anchor="middle" '
-            f'font-family="sans-serif" font-size="11">{tick / 10:.1f}</text>'
-        )
-    for index, row in enumerate(plot_rows):
-        y = 62 + index * row_height
-        mean = row["mean"]
-        deviation = row["std"] or 0
-        if mean is None:
-            continue
-        lower = max(0.0, mean - deviation)
-        upper = min(1.0, mean + deviation)
-        x = left + plot_width * mean
-        svg.append(
-            f'<text x="{left - 10}" y="{y + 4}" text-anchor="end" '
-            f'font-family="sans-serif" font-size="12">{html.escape(row["experiment"])}</text>'
-        )
-        svg.append(
-            f'<line x1="{left + plot_width * lower:.1f}" y1="{y}" '
-            f'x2="{left + plot_width * upper:.1f}" y2="{y}" stroke="#276fbf" stroke-width="2"/>'
-        )
-        svg.append(
-            f'<circle cx="{x:.1f}" cy="{y}" r="4" fill="#276fbf"/>'
-        )
+
+
+def _svg_text(
+    x: float,
+    y: float,
+    value: str,
+    css_class: str = "label",
+    anchor: str = "start",
+) -> str:
+    return (
+        f'<text class="{css_class}" x="{x:.1f}" y="{y:.1f}" '
+        f'text-anchor="{anchor}">{html.escape(value)}</text>'
+    )
+
+
+def _format_stat(value: Any) -> str:
+    return "n/a" if value is None else f"{float(value):.4f}"
+
+
+def _plot_performance(
+    path: Path,
+    split_name: str,
+    summary_rows: list[dict[str, Any]],
+    per_seed_rows: list[dict[str, Any]],
+    seeds: list[int],
+) -> None:
+    experiments = sorted({row["experiment"] for row in summary_rows if row["split"] == split_name})
+    row_height = 31
+    width = 1420
+    height = 126 + row_height * len(experiments) + 32
+    panel_lefts = {"auroc": 310, "auprc": 890}
+    panel_width = 430
+    row_top = 116
+    svg = _svg_start(
+        width,
+        height,
+        f"{split_name.title()}-hospital performance",
+        "Colored dots are individual seeds; the dark interval is mean ± SD across seeds (not a confidence interval).",
+    )
+    for seed_index, run_seed in enumerate(seeds):
+        x = 35 + seed_index * 105
+        color = SEED_COLORS[seed_index % len(SEED_COLORS)]
+        svg.append(f'<circle cx="{x}" cy="79" r="4" fill="{color}"/>')
+        svg.append(_svg_text(x + 9, 83, f"seed {run_seed}", "tick"))
+    for metric, panel_left in panel_lefts.items():
+        svg.append(_svg_text(panel_left + panel_width / 2, 101, metric.upper(), "facet", "middle"))
+        for tick in range(5):
+            value = tick / 4
+            x = panel_left + panel_width * value
+            svg.append(
+                f'<line class="grid" x1="{x:.1f}" y1="108" x2="{x:.1f}" '
+                f'y2="{row_top + len(experiments) * row_height - 7:.1f}"/>'
+            )
+            svg.append(_svg_text(x, 109, f"{value:.2f}", "tick", "middle"))
+        for index, experiment in enumerate(experiments):
+            y = row_top + index * row_height
+            if metric == "auroc":
+                svg.append(_svg_text(294, y + 4, experiment, "label", "end"))
+            summary = next(
+                (
+                    row
+                    for row in summary_rows
+                    if row["experiment"] == experiment
+                    and row["split"] == split_name
+                    and row["metric"] == metric
+                ),
+                None,
+            )
+            if summary is None or summary["mean"] is None:
+                svg.append(_svg_text(panel_left + 8, y + 4, "not defined", "tick"))
+                continue
+            mean = float(summary["mean"])
+            deviation = float(summary["std"] or 0.0)
+            svg.append(
+                f'<line x1="{_scale(min(1.0, max(0.0, mean - deviation)), 0, 1, panel_left, panel_width):.1f}" y1="{y}" '
+                f'x2="{_scale(min(1.0, max(0.0, mean + deviation)), 0, 1, panel_left, panel_width):.1f}" y2="{y}" '
+                'stroke="#27364b" stroke-width="3" stroke-linecap="round"/>'
+            )
+            for seed_index, run_seed in enumerate(seeds):
+                seed_row = next(
+                    (
+                        row
+                        for row in per_seed_rows
+                        if row["seed"] == run_seed
+                        and row["experiment"] == experiment
+                        and row["split"] == split_name
+                    ),
+                    None,
+                )
+                score = seed_row.get(metric) if seed_row else None
+                if score is not None:
+                    jitter = (seed_index - (len(seeds) - 1) / 2) * min(
+                        3.0, 16.0 / max(1, len(seeds))
+                    )
+                    svg.append(
+                        f'<circle cx="{_scale(float(score), 0, 1, panel_left, panel_width):.1f}" cy="{y + jitter:.1f}" '
+                        f'r="3.3" fill="{SEED_COLORS[seed_index % len(SEED_COLORS)]}" '
+                        'stroke="white" stroke-width="0.8"/>'
+                    )
+            svg.append(
+                f'<circle cx="{_scale(mean, 0, 1, panel_left, panel_width):.1f}" cy="{y}" r="5" fill="#fbfcfe" '
+                'stroke="#172b4d" stroke-width="2"/>'
+            )
     svg.append("</svg>")
     path.write_text("\n".join(svg) + "\n")
+
+
+def _plot_paired_effects(
+    path: Path,
+    split_name: str,
+    difference_rows: list[dict[str, Any]],
+) -> None:
+    rows_by_metric = {
+        metric: [
+            row for row in difference_rows if row["split"] == split_name and row["metric"] == metric
+        ]
+        for metric in METRICS
+    }
+    row_height = 30
+    max_rows = max((len(rows) for rows in rows_by_metric.values()), default=0)
+    width = 1500
+    height = 132 + row_height * max_rows
+    panel_lefts = {"auroc": 430, "auprc": 1100}
+    panel_width = 330
+    row_top = 118
+    svg = _svg_start(
+        width,
+        height,
+        f"Paired method effects — {split_name}",
+        "Points are mean metric differences; horizontal bars are paired 95% bootstrap intervals. Positive favors the comparison method.",
+    )
+    for metric, panel_left in panel_lefts.items():
+        rows = rows_by_metric[metric]
+        svg.append(_svg_text(panel_left + panel_width / 2, 99, metric.upper(), "facet", "middle"))
+        extent = max(
+            [abs(float(row[key])) for row in rows for key in ("ci_95_lower", "ci_95_upper")]
+            or [0.1]
+        )
+        limit = min(1.0, max(0.05, extent * 1.15))
+        ticks = np.linspace(-limit, limit, 5)
+        for tick in ticks:
+            x = panel_left + panel_width * (float(tick) + limit) / (2 * limit)
+            line_class = "zero" if abs(float(tick)) < 1e-10 else "grid"
+            svg.append(
+                f'<line class="{line_class}" x1="{x:.1f}" y1="106" x2="{x:.1f}" '
+                f'y2="{row_top + len(rows) * row_height - 5:.1f}"/>'
+            )
+            svg.append(_svg_text(x, 108, f"{tick:+.2f}", "tick", "middle"))
+        for index, row in enumerate(rows):
+            y = row_top + index * row_height
+            if metric == "auroc":
+                label = f"{row['reference']} vs. {row['comparison']}"
+                svg.append(_svg_text(405, y + 4, label, "label", "end"))
+            low = float(row["ci_95_lower"])
+            high = float(row["ci_95_upper"])
+            delta = float(row["mean_delta"])
+            color = "#7b8794" if low <= 0 <= high else "#00876c" if delta > 0 else "#c34e52"
+            svg.append(
+                f'<line x1="{_scale(min(limit, max(-limit, low)), -limit, limit, panel_left, panel_width):.1f}" y1="{y}" '
+                f'x2="{_scale(min(limit, max(-limit, high)), -limit, limit, panel_left, panel_width):.1f}" y2="{y}" '
+                f'stroke="{color}" stroke-width="3" stroke-linecap="round"/>'
+            )
+            svg.append(
+                f'<circle cx="{_scale(min(limit, max(-limit, delta)), -limit, limit, panel_left, panel_width):.1f}" cy="{y}" r="5" fill="{color}" '
+                'stroke="white" stroke-width="1"/>'
+            )
+    svg.append("</svg>")
+    path.write_text("\n".join(svg) + "\n")
+
+
+def _plot_context_sensitivity(
+    path: Path,
+    split_name: str,
+    context_rows: list[dict[str, Any]],
+    context_summary_rows: list[dict[str, Any]],
+    seeds: list[int],
+) -> None:
+    metrics = sorted({row["metric"] for row in context_summary_rows if row["split"] == split_name})
+    if not metrics:
+        return
+    width = max(850, 500 + 430 * len(metrics))
+    row_height = 29
+    height = 125 + row_height * len(
+        {row["experiment"] for row in context_summary_rows if row["split"] == split_name}
+    )
+    panel_lefts = [330 + 430 * index for index in range(len(metrics))]
+    panel_width = 320
+    experiments = sorted(
+        {row["experiment"] for row in context_summary_rows if row["split"] == split_name}
+    )
+    row_top = 117
+    svg = _svg_start(
+        width,
+        height,
+        f"Context sensitivity — {split_name}",
+        "Lower probability change and feature displacement indicate less sensitivity to donor-ring changes; points show seeds.",
+    )
+    for seed_index, run_seed in enumerate(seeds):
+        x = 35 + seed_index * 105
+        svg.append(
+            f'<circle cx="{x}" cy="79" r="4" fill="{SEED_COLORS[seed_index % len(SEED_COLORS)]}"/>'
+        )
+        svg.append(_svg_text(x + 9, 83, f"seed {run_seed}", "tick"))
+    for metric_index, metric in enumerate(metrics):
+        panel_left = panel_lefts[metric_index]
+        svg.append(
+            _svg_text(
+                panel_left + panel_width / 2, 100, metric.replace("_", " "), "facet", "middle"
+            )
+        )
+        values = [
+            float(row["mean"])
+            for row in context_summary_rows
+            if row["split"] == split_name and row["metric"] == metric and row["mean"] is not None
+        ]
+        observed_values = [
+            float(row["value"])
+            for row in context_rows
+            if row["split"] == split_name and row["metric"] == metric
+        ]
+        deviations = [
+            float(row["std"] or 0.0)
+            for row in context_summary_rows
+            if row["split"] == split_name and row["metric"] == metric
+        ]
+        low_value = min(
+            [0.0, *observed_values]
+            + [value - deviation for value, deviation in zip(values, deviations)]
+        )
+        high_value = max(
+            [0.0, *observed_values]
+            + [value + deviation for value, deviation in zip(values, deviations)]
+        )
+        padding = max((high_value - low_value) * 0.08, 0.01)
+        low_value -= padding
+        high_value += padding
+        for tick in np.linspace(low_value, high_value, 5):
+            x = panel_left + panel_width * (float(tick) - low_value) / (high_value - low_value)
+            svg.append(
+                f'<line class="grid" x1="{x:.1f}" y1="107" x2="{x:.1f}" '
+                f'y2="{row_top + len(experiments) * row_height - 5:.1f}"/>'
+            )
+            svg.append(_svg_text(x, 108, f"{tick:.2f}", "tick", "middle"))
+        for index, experiment in enumerate(experiments):
+            y = row_top + index * row_height
+            if metric_index == 0:
+                svg.append(_svg_text(315, y + 4, experiment, "label", "end"))
+            summary = next(
+                (
+                    row
+                    for row in context_summary_rows
+                    if row["experiment"] == experiment
+                    and row["split"] == split_name
+                    and row["metric"] == metric
+                ),
+                None,
+            )
+            if summary is None or summary["mean"] is None:
+                continue
+            mean = float(summary["mean"])
+            deviation = float(summary["std"] or 0.0)
+            svg.append(
+                f'<line x1="{_scale(mean - deviation, low_value, high_value, panel_left, panel_width):.1f}" y1="{y}" '
+                f'x2="{_scale(mean + deviation, low_value, high_value, panel_left, panel_width):.1f}" y2="{y}" '
+                'stroke="#27364b" stroke-width="3" stroke-linecap="round"/>'
+            )
+            for seed_index, run_seed in enumerate(seeds):
+                seed_row = next(
+                    (
+                        row
+                        for row in context_rows
+                        if row["seed"] == run_seed
+                        and row["experiment"] == experiment
+                        and row["split"] == split_name
+                        and row["metric"] == metric
+                    ),
+                    None,
+                )
+                if seed_row:
+                    jitter = (seed_index - (len(seeds) - 1) / 2) * min(
+                        3.0, 16.0 / max(1, len(seeds))
+                    )
+                    svg.append(
+                        f'<circle cx="{_scale(float(seed_row["value"]), low_value, high_value, panel_left, panel_width):.1f}" '
+                        f'cy="{y + jitter:.1f}" r="3.2" '
+                        f'fill="{SEED_COLORS[seed_index % len(SEED_COLORS)]}" '
+                        'stroke="white" stroke-width="0.8"/>'
+                    )
+            svg.append(
+                f'<circle cx="{_scale(mean, low_value, high_value, panel_left, panel_width):.1f}" cy="{y}" r="5" fill="#fbfcfe" '
+                'stroke="#172b4d" stroke-width="2"/>'
+            )
+    svg.append("</svg>")
+    path.write_text("\n".join(svg) + "\n")
+
+
+def _plot_site_performance(
+    path: Path,
+    split_name: str,
+    hospital_summary_rows: list[dict[str, Any]],
+    hospital_seed_rows: list[dict[str, Any]],
+) -> None:
+    experiments = sorted(
+        {row["experiment"] for row in hospital_summary_rows if row["split"] == split_name}
+    )
+    hospitals = sorted(
+        {row["hospital_id"] for row in hospital_summary_rows if row["split"] == split_name}
+    )
+    row_height = 30
+    width = 1420
+    height = 126 + row_height * len(experiments) + 35
+    panel_lefts = {"auroc": 310, "auprc": 890}
+    panel_width = 430
+    row_top = 116
+    site_colors = ("#0072B2", "#D55E00", "#009E73", "#CC79A7", "#6F4E7C")
+    svg = _svg_start(
+        width,
+        height,
+        f"Performance by held-out hospital — {split_name}",
+        "Hospital-colored dots show per-seed scores; outlined markers and intervals show mean ± SD.",
+    )
+    for hospital_index, hospital_id in enumerate(hospitals):
+        x = 35 + hospital_index * 130
+        color = site_colors[hospital_index % len(site_colors)]
+        svg.append(f'<circle cx="{x}" cy="79" r="4" fill="{color}"/>')
+        svg.append(_svg_text(x + 9, 83, f"hospital {hospital_id}", "tick"))
+    for metric, panel_left in panel_lefts.items():
+        svg.append(_svg_text(panel_left + panel_width / 2, 101, metric.upper(), "facet", "middle"))
+        for tick in range(5):
+            value = tick / 4
+            x = panel_left + panel_width * value
+            svg.append(
+                f'<line class="grid" x1="{x:.1f}" y1="108" x2="{x:.1f}" '
+                f'y2="{row_top + len(experiments) * row_height - 7:.1f}"/>'
+            )
+            svg.append(_svg_text(x, 109, f"{value:.2f}", "tick", "middle"))
+        for experiment_index, experiment in enumerate(experiments):
+            row_y = row_top + experiment_index * row_height
+            if metric == "auroc":
+                svg.append(_svg_text(294, row_y + 4, experiment, "label", "end"))
+            for hospital_index, hospital_id in enumerate(hospitals):
+                summary = next(
+                    (
+                        row
+                        for row in hospital_summary_rows
+                        if row["experiment"] == experiment
+                        and row["split"] == split_name
+                        and row["metric"] == metric
+                        and row["hospital_id"] == hospital_id
+                    ),
+                    None,
+                )
+                if summary is None or summary["mean"] is None:
+                    continue
+                color = site_colors[hospital_index % len(site_colors)]
+                y = row_y + (hospital_index - (len(hospitals) - 1) / 2) * min(
+                    8.0, 20.0 / max(1, len(hospitals))
+                )
+                mean = float(summary["mean"])
+                deviation = float(summary["std"] or 0.0)
+                svg.append(
+                    f'<line x1="{_scale(min(1.0, max(0.0, mean - deviation)), 0, 1, panel_left, panel_width):.1f}" y1="{y:.1f}" '
+                    f'x2="{_scale(min(1.0, max(0.0, mean + deviation)), 0, 1, panel_left, panel_width):.1f}" y2="{y:.1f}" '
+                    f'stroke="{color}" stroke-width="2.5"/>'
+                )
+                seed_values = [
+                    row["value"]
+                    for row in hospital_seed_rows
+                    if row["experiment"] == experiment
+                    and row["split"] == split_name
+                    and row["metric"] == metric
+                    and row["hospital_id"] == hospital_id
+                    and row["seed"] is not None
+                    and row["value"] is not None
+                ]
+                for seed_index, value in enumerate(seed_values):
+                    jitter = (seed_index - (len(seed_values) - 1) / 2) * min(
+                        3.0, 16.0 / max(1, len(seed_values))
+                    )
+                    svg.append(
+                        f'<circle cx="{_scale(float(value), 0, 1, panel_left, panel_width):.1f}" cy="{y + jitter:.1f}" '
+                        f'r="3.3" fill="{color}" stroke="white" stroke-width="0.8"/>'
+                    )
+                svg.append(
+                    f'<circle cx="{_scale(mean, 0, 1, panel_left, panel_width):.1f}" cy="{y:.1f}" r="5" fill="#fbfcfe" '
+                    f'stroke="{color}" stroke-width="2"/>'
+                )
+    svg.append("</svg>")
+    path.write_text("\n".join(svg) + "\n")
+
+
+def _write_html_report(
+    path: Path,
+    seeds: list[int],
+    outputs: dict[str, Path],
+    summary_rows: list[dict[str, Any]],
+    paired_rows: list[dict[str, Any]],
+    primary_result: dict[str, Any] | None,
+) -> None:
+    images = [
+        ("performance_validation", "OOD validation performance"),
+        ("performance_test", "Held-out test performance"),
+        ("paired_validation", "Paired effects on OOD validation"),
+        ("paired_test", "Paired effects on held-out test"),
+        ("context_validation", "Validation context sensitivity"),
+        ("context_test", "Test context sensitivity"),
+        ("hospital_validation", "Validation performance by hospital"),
+        ("hospital_test", "Test performance by hospital"),
+    ]
+    image_sections = []
+    for key, title in images:
+        image_path = outputs.get(key)
+        if image_path is not None:
+            image_sections.append(
+                f"<figure><h2>{html.escape(title)}</h2>"
+                f'<img src="{html.escape(image_path.name)}" alt="{html.escape(title)}">'
+                "</figure>"
+            )
+    summary_table_rows = "".join(
+        "<tr>"
+        f"<td>{html.escape(str(row['experiment']))}</td>"
+        f"<td>{html.escape(str(row['split']))}</td>"
+        f"<td>{html.escape(str(row['metric']).upper())}</td>"
+        f"<td>{_format_stat(row['mean'])}</td>"
+        f"<td>{_format_stat(row['std'])}</td>"
+        f"<td>{row['n_seeds']}</td>"
+        "</tr>"
+        for row in summary_rows
+    )
+    paired_table_rows = "".join(
+        "<tr>"
+        f"<td>{html.escape(str(row['reference']))} vs. "
+        f"{html.escape(str(row['comparison']))}</td>"
+        f"<td>{html.escape(str(row['split']))}</td>"
+        f"<td>{html.escape(str(row['metric']).upper())}</td>"
+        f"<td>{float(row['mean_delta']):+.4f}</td>"
+        f"<td>[{float(row['ci_95_lower']):+.4f}, {float(row['ci_95_upper']):+.4f}]</td>"
+        "</tr>"
+        for row in paired_rows
+    )
+    csv_links = "".join(
+        f'<a class="pill" href="{html.escape(output.name)}">{html.escape(name.replace("_", " "))}</a>'
+        for name, output in outputs.items()
+        if output.suffix == ".csv"
+    )
+    if primary_result is None:
+        primary_section = (
+            '<section class="card"><h2>Primary comparison</h2>'
+            "<p>Not available: this run lacks one or more required frozen-encoder "
+            "SimCLR/cross-hospital projection conditions, or AUROC is undefined.</p></section>"
+        )
+    else:
+        primary_section = (
+            '<section class="card"><h2>Primary comparison: validation AUROC interaction</h2>'
+            "<p>Difference-in-differences for hospital-direction projection, comparing "
+            "cross-hospital context-swapped SimCLR with ordinary SimCLR.</p>"
+            f"<p><code>{html.escape(str(primary_result['formula']))}</code></p>"
+            f"<p>Estimate: {float(primary_result['estimate']):+.4f}; paired 95% bootstrap "
+            f"interval: [{float(primary_result['ci_95_lower']):+.4f}, "
+            f"{float(primary_result['ci_95_upper']):+.4f}]; "
+            f"seeds: {primary_result['n_seeds']}.</p>"
+            f"<p>{html.escape(str(primary_result['interpretation']))}</p></section>"
+        )
+    path.write_text(
+        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        "<title>Camelyon17 analysis report</title>"
+        "<style>"
+        "body{margin:0;background:#f3f6fa;color:#243247;font:15px/1.55 Inter,Segoe UI,Arial,sans-serif}"
+        "main{max-width:1500px;margin:auto;padding:32px}"
+        ".hero{background:linear-gradient(120deg,#102a43,#176b87);color:white;padding:32px;border-radius:18px}"
+        ".hero p{max-width:900px;color:#e5edf3}.pill{display:inline-block;margin:4px;padding:7px 12px;"
+        "background:#e8f1f7;color:#17516c;border-radius:999px;text-decoration:none}"
+        "figure,.card{background:white;border:1px solid #e4e9ef;border-radius:14px;padding:20px;"
+        "margin:20px 0;box-shadow:0 6px 20px #2432470c}figure img{width:100%;height:auto}"
+        "h1{margin-top:0;font-size:30px}h2{font-size:19px;margin:0 0 12px}table{border-collapse:collapse;"
+        "width:100%;font-size:13px}th,td{text-align:left;padding:8px;border-bottom:1px solid #e7ebf0}"
+        "th{background:#f7f9fb} .note{font-size:13px;color:#5e6b7b}"
+        "@media(max-width:700px){main{padding:12px}.hero{padding:22px}table{display:block;overflow:auto}}"
+        "</style></head><body><main>"
+        '<section class="hero"><h1>Camelyon17 cross-hospital analysis</h1>'
+        f"<p>Seeds analyzed: {html.escape(', '.join(map(str, seeds)))}. "
+        "All method comparisons use aligned predictions on the same held-out examples. "
+        "The test hospital is for final reporting, not method selection.</p>"
+        f'<p class="note">Seed-level points are shown directly; mean ± SD describes run variability. '
+        f"Paired bootstrap intervals resample seeds and the same stratified examples for both methods. "
+        f"With one seed, intervals reflect example resampling only and do not estimate seed variability.</p>"
+        f"{csv_links}</section>"
+        + primary_section
+        + "".join(image_sections)
+        + '<section class="card"><h2>Per-seed metric summary</h2><table><thead><tr>'
+        "<th>Experiment</th><th>Split</th><th>Metric</th><th>Mean</th><th>SD</th><th>Seeds</th>"
+        "</tr></thead><tbody>"
+        + summary_table_rows
+        + "</tbody></table></section>"
+        + '<section class="card"><h2>Paired effects</h2><table><thead><tr>'
+        "<th>Contrast</th><th>Split</th><th>Metric</th><th>Mean Δ</th><th>Paired 95% bootstrap interval</th>"
+        "</tr></thead><tbody>"
+        + paired_table_rows
+        + "</tbody></table></section></main></body></html>\n"
+    )
 
 
 def summarize_runs(
@@ -212,9 +765,9 @@ def summarize_runs(
     bootstrap_replicates: int = 500,
     seed: int = 42,
 ) -> dict[str, Path]:
-    """Validate repeated runs and emit per-seed, aggregate, paired, and plot outputs."""
-    if len(run_dirs) < 2:
-        raise ValueError("At least two independent run directories are required.")
+    """Validate runs and emit metrics, paired contrasts, hospital analyses, and a report."""
+    if not run_dirs:
+        raise ValueError("Provide at least one completed run directory.")
     if bootstrap_replicates < 1 or seed < 0:
         raise ValueError("Bootstrap replicate count must be positive and seed non-negative.")
 
@@ -230,8 +783,15 @@ def summarize_runs(
         if result.get("dataset") != "Camelyon17-WILDS" or result.get("complete") is not True:
             raise ValueError(f"Run must be a complete Camelyon17-WILDS run: {run_dir}")
         run_seed = result.get("seed")
-        if not isinstance(run_seed, int) or run_seed in seen_seeds:
-            raise ValueError(f"Run seeds must be unique integers; invalid or repeated seed: {run_seed}")
+        if (
+            not isinstance(run_seed, int)
+            or isinstance(run_seed, bool)
+            or run_seed < 0
+            or run_seed in seen_seeds
+        ):
+            raise ValueError(
+                f"Run seeds must be unique integers; invalid or repeated seed: {run_seed}"
+            )
         seen_seeds.add(run_seed)
 
         configurations = _normalized_configurations(result)
@@ -260,7 +820,9 @@ def summarize_runs(
             for split_name in SPLITS:
                 values = _read_predictions(run_dir, experiment, split_name)
                 split_reference = split_references.setdefault(split_name, values)
-                _assert_aligned(split_reference, values, f"{run_dir}/{experiment_name}/{split_name}")
+                _assert_aligned(
+                    split_reference, values, f"{run_dir}/{experiment_name}/{split_name}"
+                )
                 predictions[run_seed][experiment_name][split_name] = values
 
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -298,9 +860,95 @@ def summarize_runs(
                         "metric": metric,
                         "n_seeds": len(values),
                         "mean": float(np.mean(values)) if values else None,
-                        "std": float(np.std(values, ddof=1)) if len(values) > 1 else 0.0,
+                        "std": float(np.std(values, ddof=1)) if len(values) > 1 else None,
                     }
                 )
+
+    hospital_seed_rows: list[dict[str, Any]] = []
+    hospital_values: dict[tuple[str, str, int, str], list[float]] = {}
+    context_rows: list[dict[str, Any]] = []
+    context_values: dict[tuple[str, str, str], list[float]] = {}
+    context_metric_names = {
+        "mean_absolute_probability_change",
+        "mean_feature_cosine_distance",
+        "mean_hospital_direction_alignment",
+    }
+    for run_seed, _, experiments in runs:
+        for experiment_name, experiment in experiments.items():
+            for split_name in SPLITS:
+                data = predictions[run_seed][experiment_name][split_name]
+                for hospital_id in np.unique(data["hospital_ids"]):
+                    mask = data["hospital_ids"] == hospital_id
+                    metrics = binary_classification_metrics(
+                        data["labels"][mask],
+                        data["probabilities"][mask],
+                    )
+                    for metric in METRICS:
+                        value = metrics[metric]
+                        hospital_seed_rows.append(
+                            {
+                                "seed": run_seed,
+                                "experiment": experiment_name,
+                                "split": split_name,
+                                "hospital_id": int(hospital_id),
+                                "metric": metric,
+                                "count": metrics["count"],
+                                "positive_rate": metrics["positive_rate"],
+                                "value": value,
+                            }
+                        )
+                        if value is not None:
+                            hospital_values.setdefault(
+                                (experiment_name, split_name, int(hospital_id), metric), []
+                            ).append(float(value))
+                context_metrics = experiment[split_name].get("context_sensitivity", {})
+                for metric in context_metric_names:
+                    value = context_metrics.get(metric)
+                    if isinstance(value, (int, float)) and np.isfinite(value):
+                        context_rows.append(
+                            {
+                                "seed": run_seed,
+                                "experiment": experiment_name,
+                                "split": split_name,
+                                "metric": metric,
+                                "value": float(value),
+                            }
+                        )
+                        context_values.setdefault((experiment_name, split_name, metric), []).append(
+                            float(value)
+                        )
+
+    hospital_summary_rows = []
+    hospital_groups = sorted(
+        {
+            (row["experiment"], row["split"], row["hospital_id"], row["metric"])
+            for row in hospital_seed_rows
+        }
+    )
+    for experiment_name, split_name, hospital_id, metric in hospital_groups:
+        values = hospital_values.get((experiment_name, split_name, hospital_id, metric), [])
+        hospital_summary_rows.append(
+            {
+                "experiment": experiment_name,
+                "split": split_name,
+                "hospital_id": hospital_id,
+                "metric": metric,
+                "n_seeds": len(values),
+                "mean": float(np.mean(values)) if values else None,
+                "std": float(np.std(values, ddof=1)) if len(values) > 1 else None,
+            }
+        )
+    context_summary_rows = [
+        {
+            "experiment": experiment_name,
+            "split": split_name,
+            "metric": metric,
+            "n_seeds": len(values),
+            "mean": float(np.mean(values)),
+            "std": float(np.std(values, ddof=1)) if len(values) > 1 else None,
+        }
+        for (experiment_name, split_name, metric), values in sorted(context_values.items())
+    ]
 
     rng = np.random.default_rng(seed)
     difference_rows: list[dict[str, Any]] = []
@@ -318,6 +966,7 @@ def summarize_runs(
         )
         for split_name in SPLITS
     }
+    primary_result = _primary_interaction(predictions, bootstrap_by_split)
     for reference_name, comparison_name in _comparison_pairs(expected_experiments):
         for split_name in SPLITS:
             for metric in METRICS:
@@ -330,8 +979,12 @@ def summarize_runs(
                     comparison_scores = predictions[run_seed][comparison_name][split_name][
                         "probabilities"
                     ]
-                    reference_metric = binary_classification_metrics(labels, reference_scores)[metric]
-                    comparison_metric = binary_classification_metrics(labels, comparison_scores)[metric]
+                    reference_metric = binary_classification_metrics(labels, reference_scores)[
+                        metric
+                    ]
+                    comparison_metric = binary_classification_metrics(labels, comparison_scores)[
+                        metric
+                    ]
                     if reference_metric is not None and comparison_metric is not None:
                         deltas.append(float(comparison_metric) - float(reference_metric))
                 if not deltas:
@@ -360,6 +1013,11 @@ def summarize_runs(
     per_seed_path = output_dir / "metrics_by_seed.csv"
     summary_path = output_dir / "metrics_summary.csv"
     differences_path = output_dir / "paired_differences.csv"
+    hospital_seed_path = output_dir / "hospital_metrics_by_seed.csv"
+    hospital_summary_path = output_dir / "hospital_metrics_summary.csv"
+    context_path = output_dir / "context_sensitivity_by_seed.csv"
+    context_summary_path = output_dir / "context_sensitivity_summary.csv"
+    primary_path = output_dir / "primary_comparison.csv"
     _write_csv(
         per_seed_path,
         ["seed", "experiment", "split", "count", "positive_rate", "auroc", "auprc"],
@@ -384,17 +1042,95 @@ def summarize_runs(
         ],
         difference_rows,
     )
-    plot_paths = {}
-    for split_name in SPLITS:
-        plot_path = output_dir / f"auroc-{split_name}.svg"
-        _write_auroc_svg(plot_path, summary_rows, split_name)
-        plot_paths[split_name] = plot_path
-    return {
+    _write_csv(
+        hospital_seed_path,
+        [
+            "seed",
+            "experiment",
+            "split",
+            "hospital_id",
+            "metric",
+            "count",
+            "positive_rate",
+            "value",
+        ],
+        hospital_seed_rows,
+    )
+    _write_csv(
+        hospital_summary_path,
+        ["experiment", "split", "hospital_id", "metric", "n_seeds", "mean", "std"],
+        hospital_summary_rows,
+    )
+    _write_csv(
+        context_path,
+        ["seed", "experiment", "split", "metric", "value"],
+        context_rows,
+    )
+    _write_csv(
+        context_summary_path,
+        ["experiment", "split", "metric", "n_seeds", "mean", "std"],
+        context_summary_rows,
+    )
+    primary_rows = [primary_result] if primary_result is not None else []
+    _write_csv(
+        primary_path,
+        [
+            "split",
+            "metric",
+            "n_seeds",
+            "estimate",
+            "ci_95_lower",
+            "ci_95_upper",
+            "bootstrap_replicates",
+            "formula",
+            "interpretation",
+        ],
+        primary_rows,
+    )
+
+    outputs = {
         "per_seed": per_seed_path,
         "summary": summary_path,
         "paired_differences": differences_path,
-        **{f"auroc_{split}": path for split, path in plot_paths.items()},
+        "hospital_by_seed": hospital_seed_path,
+        "hospital_summary": hospital_summary_path,
+        "context_by_seed": context_path,
+        "context_summary": context_summary_path,
+        "primary_comparison": primary_path,
     }
+    for split_name in SPLITS:
+        performance_path = output_dir / f"performance-{split_name}.svg"
+        _plot_performance(
+            performance_path, split_name, summary_rows, per_seed_rows, sorted(seen_seeds)
+        )
+        outputs[f"performance_{split_name}"] = performance_path
+        paired_path = output_dir / f"paired-effects-{split_name}.svg"
+        _plot_paired_effects(paired_path, split_name, difference_rows)
+        outputs[f"paired_{split_name}"] = paired_path
+        site_path = output_dir / f"hospital-performance-{split_name}.svg"
+        _plot_site_performance(site_path, split_name, hospital_summary_rows, hospital_seed_rows)
+        outputs[f"hospital_{split_name}"] = site_path
+        if any(row["split"] == split_name for row in context_summary_rows):
+            context_plot_path = output_dir / f"context-sensitivity-{split_name}.svg"
+            _plot_context_sensitivity(
+                context_plot_path,
+                split_name,
+                context_rows,
+                context_summary_rows,
+                sorted(seen_seeds),
+            )
+            outputs[f"context_{split_name}"] = context_plot_path
+    report_path = output_dir / "analysis-report.html"
+    _write_html_report(
+        report_path,
+        sorted(seen_seeds),
+        outputs,
+        summary_rows,
+        difference_rows,
+        primary_result,
+    )
+    outputs["report"] = report_path
+    return outputs
 
 
 def main() -> None:

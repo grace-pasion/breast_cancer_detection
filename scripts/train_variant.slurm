@@ -2,12 +2,12 @@
 #SBATCH --job-name=context-swap
 #SBATCH --output=/home/gpasion0/nobackup/archive/context-swap/logs/context-swap-%j.out
 #SBATCH --error=/home/gpasion0/nobackup/archive/context-swap/logs/context-swap-%j.err
-#SBATCH --time=3-00:00:00
-#SBATCH --mem=96G
+#SBATCH --time=05:00:00
+#SBATCH --mem=64G
 #SBATCH --cpus-per-task=8
-#SBATCH --gres=gpu:l40s:1
-#SBATCH --partition=m13l
-#SBATCH --qos=gpu
+#SBATCH --gpus=1
+#SBATCH --partition=cs3
+#SBATCH --qos=cs
 
 set -euo pipefail
 

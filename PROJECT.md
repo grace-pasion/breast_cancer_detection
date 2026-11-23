@@ -154,7 +154,11 @@ configurations, or misaligned sample metadata. It emits per-seed metrics,
 mean/std across seeds, and paired bootstrap intervals for comparisons against
 the supervised baseline and for projection-versus-frozen-head contrasts.
 Bootstrap resampling is paired by resampling the same examples for each
-method within each selected seed.
+method within each selected seed. The analyzer also reports per-hospital
+metrics and creates a shareable HTML report with scalable SVG plots for
+performance, paired effects, hospital performance, and context sensitivity. A
+single completed run can be explored, but its intervals do not capture
+run-to-run seed variability.
 
 ### 2. RePe-style hospital-direction suppression
 
@@ -202,6 +206,22 @@ metrics fixed across methods wherever method requirements allow. Use the same
 seed set and report variability across seeds. Select hyperparameters using
 training data and the held-out validation hospital only; evaluate the test
 hospital once for final reporting.
+
+### Primary comparison
+
+The primary outcome is AUROC on the held-out OOD validation hospital (hospital
+1). The primary contrast is the interaction between cross-hospital context
+swapping and hospital-direction projection, using frozen-encoder heads:
+
+`(cross-hospital-hospital-projected - cross-hospital-frozen) -
+(simclr-hospital-projected - simclr-frozen)`.
+
+This difference-in-differences estimates whether hospital-direction
+projection has a different AUROC effect after cross-hospital context swapping
+than after ordinary SimCLR. A positive estimate means projection is more
+beneficial (or less harmful) with cross-hospital pretraining. Report the
+paired, label-stratified 95% bootstrap interval; with one seed, it describes
+example-sampling uncertainty only, not seed variability.
 
 Report, at minimum:
 

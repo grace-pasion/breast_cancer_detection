@@ -6,6 +6,7 @@ PROJECT_ROOT="/home/gpasion0/breast-cancer"
 EXPERIMENT_ROOT="/home/gpasion0/nobackup/archive/context-swap"
 RUN_NAME="${1:-context-swap-$(date +%Y%m%d-%H%M%S)}"
 SEED="${2:-42}"
+VARIANTS=(baseline simclr same-hospital cross-hospital hospital-diverse morphology-matched)
 DATASET_DIR="${EXPERIMENT_ROOT}/data/camelyon17_v1.0"
 RUN_DIR="${EXPERIMENT_ROOT}/runs/${RUN_NAME}"
 
@@ -40,7 +41,7 @@ cancel_on_failure() {
 trap cancel_on_failure EXIT
 
 previous_job=""
-for variant in baseline simclr same-hospital cross-hospital hospital-diverse morphology-matched; do
+for variant in "${VARIANTS[@]}"; do
     submit_args=(
         --parsable
         --job-name="cs-${variant}"
@@ -60,6 +61,23 @@ for variant in baseline simclr same-hospital cross-hospital hospital-diverse mor
     printf '%s: %s\n' "${variant}" "${job_id}"
     previous_job="${job_id}"
 done
+
+analysis_args=(
+    --parsable
+    --job-name=cs-analysis
+    --dependency="afterok:${previous_job}"
+    "${PROJECT_ROOT}/scripts/analyze_run.slurm"
+    "${RUN_NAME}"
+    "${VARIANTS[@]}"
+)
+analysis_job_id="$(sbatch "${analysis_args[@]}")"
+analysis_job_id="${analysis_job_id%%;*}"
+if [[ ! "${analysis_job_id}" =~ ^[0-9]+$ ]]; then
+    echo "Could not parse analysis job ID: ${analysis_job_id}" >&2
+    exit 1
+fi
+submitted_jobs+=("${analysis_job_id}")
+printf 'analysis: %s\n' "${analysis_job_id}"
 
 trap - EXIT
 printf 'Run name: %s\n' "${RUN_NAME}"
