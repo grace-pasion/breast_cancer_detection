@@ -72,8 +72,13 @@ def _pretrain_simclr(
     swap_mode: PairMode | None,
     config: ExperimentConfig,
     device: torch.device,
-) -> None:
+) -> dict[str, Any]:
     pairs = SimCLRPairDataset(dataset, swap_mode, seed=config.seed)
+    augmentation_diagnostics: dict[str, Any] = {}
+    if pairs.morphology_donors is not None:
+        augmentation_diagnostics["morphology_match_audit"] = (
+            pairs.morphology_donors.matching_audit(config.seed)
+        )
     loader = _loader(
         pairs,
         config.batch_size,
@@ -99,6 +104,7 @@ def _pretrain_simclr(
         if not losses:
             raise ValueError("SimCLR needs at least two training examples in a batch.")
         print(f"  pretrain epoch {epoch + 1}/{config.pretrain_epochs}: loss={np.mean(losses):.4f}")
+    return augmentation_diagnostics
 
 
 def _fit_classifier(
@@ -170,10 +176,13 @@ def _predict(
         hospital_ids.extend(batch_hospitals.tolist())
     if len(dataset.sample_ids) != len(labels):
         raise ValueError("Prediction count does not match the stable sample ID count.")
+    if len(dataset.slide_ids) != len(labels):
+        raise ValueError("Prediction count does not match the slide ID count.")
     metrics = binary_classification_metrics(labels, probabilities)
     prediction_data = {
         "sample_ids": np.asarray(dataset.sample_ids, dtype=np.int64),
         "hospital_ids": np.asarray(hospital_ids, dtype=np.int64),
+        "slide_ids": np.asarray(dataset.slide_ids, dtype=np.int64),
         "labels": np.asarray(labels, dtype=np.int8),
         "probabilities": np.asarray(probabilities, dtype=np.float32),
     }
@@ -399,7 +408,7 @@ def run_variant(
     training_diagnostics: dict[str, Any] = {}
     if variant != "baseline":
         contrastive_model = SimCLRModel().to(device)
-        _pretrain_simclr(
+        augmentation_diagnostics = _pretrain_simclr(
             contrastive_model,
             splits.train,
             _variant_swap_mode(variant),
@@ -434,6 +443,7 @@ def run_variant(
             _project_features(features, hospital_direction), sampled_hospitals, config.seed
         )
         training_diagnostics = {
+            **augmentation_diagnostics,
             "hospital_probe_accuracy_before_projection": probe_before,
             "hospital_probe_accuracy_after_hospital_projection": probe_after_hospital,
             "hospital_direction_training_samples": len(probe_train_indices),

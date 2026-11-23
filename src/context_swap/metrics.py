@@ -24,6 +24,7 @@ def binary_classification_metrics(
     return {
         "count": int(targets.size),
         "positive_rate": float(targets.mean()),
+        "brier_score": float(np.mean(np.square(scores - targets))),
         "auroc": float(roc_auc_score(targets, scores)) if has_both_classes else None,
         "auprc": float(average_precision_score(targets, scores)) if has_positive else None,
     }

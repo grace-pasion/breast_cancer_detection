@@ -108,6 +108,39 @@ def _subset_hospital_ids(subset: object) -> list[int]:
     return [int(value) for value in hospital_values.tolist()]
 
 
+def _subset_slide_ids(subset: object) -> list[int]:
+    parent = getattr(subset, "dataset", None)
+    metadata = getattr(subset, "metadata_array", None)
+    indices = getattr(subset, "indices", None)
+    if metadata is None and parent is not None:
+        metadata = getattr(parent, "metadata_array", None)
+        if metadata is not None and indices is not None:
+            metadata = metadata[indices]
+    if metadata is None:
+        raise ValueError("The WILDS subset does not expose metadata_array needed for slide grouping.")
+
+    fields = getattr(subset, "metadata_fields", None)
+    if fields is None and parent is not None:
+        fields = getattr(parent, "metadata_fields", None)
+    if fields is None:
+        raise ValueError("The WILDS dataset does not expose metadata_fields.")
+    field_names = [str(field).lower() for field in fields]
+    slide_fields = [i for i, field in enumerate(field_names) if "slide" in field]
+    if len(slide_fields) != 1:
+        raise ValueError(f"Expected one slide metadata field, found {list(fields)}.")
+
+    values = torch.as_tensor(metadata)
+    if values.ndim == 1:
+        if len(fields) != 1:
+            raise ValueError("Slide metadata is one-dimensional but metadata_fields has multiple fields.")
+        slide_values = values
+    else:
+        slide_values = values[:, slide_fields[0]]
+    if slide_values.numel() != len(subset):  # type: ignore[arg-type]
+        raise ValueError("Slide metadata length does not match the WILDS subset length.")
+    return [int(value) for value in slide_values.tolist()]
+
+
 def _subset_sample_ids(subset: object) -> list[int]:
     indices = getattr(subset, "indices", None)
     if indices is None:
@@ -135,6 +168,7 @@ class HospitalImageDataset(Dataset[tuple[torch.Tensor, int, int]]):
     def __init__(self, subset: Dataset) -> None:
         self.subset = subset
         self.hospital_ids = _subset_hospital_ids(subset)
+        self.slide_ids = _subset_slide_ids(subset)
         self.sample_ids = _subset_sample_ids(subset)
 
     def __len__(self) -> int:
@@ -288,6 +322,68 @@ class MorphologyMatchedDonorSampler:
             ]
             self.candidate_indices_by_hospital[hospital_id] = selected
             self.descriptors_by_hospital[hospital_id] = torch.stack(descriptors)
+
+    def matching_audit(self, seed: int) -> dict[str, object]:
+        """Compare nearest-neighbor donors with random donors from the same other hospital."""
+        rng = random.Random(seed)
+        matched_distances: list[float] = []
+        random_distances: list[float] = []
+        hospital_pair_counts: list[dict[str, int]] = []
+        for source_hospital in sorted(self.candidate_indices_by_hospital):
+            source_descriptors = self.descriptors_by_hospital[source_hospital]
+            for donor_hospital in sorted(self.candidate_indices_by_hospital):
+                if donor_hospital == source_hospital:
+                    continue
+                donor_descriptors = self.descriptors_by_hospital[donor_hospital]
+                pair_count = len(source_descriptors)
+                for source_descriptor in source_descriptors:
+                    distances = torch.linalg.vector_norm(
+                        donor_descriptors - source_descriptor,
+                        dim=1,
+                    )
+                    ranked = sorted(
+                        range(len(distances)),
+                        key=lambda index: (
+                            float(distances[index]),
+                            self.candidate_indices_by_hospital[donor_hospital][index],
+                        ),
+                    )
+                    nearest = ranked[: min(self.nearest_candidates, len(ranked))]
+                    matched_index = rng.choice(nearest)
+                    random_index = rng.randrange(len(distances))
+                    matched_distances.append(float(distances[matched_index]))
+                    random_distances.append(float(distances[random_index]))
+                hospital_pair_counts.append(
+                    {
+                        "source_hospital": source_hospital,
+                        "donor_hospital": donor_hospital,
+                        "pair_count": pair_count,
+                    }
+                )
+
+        matched = np.asarray(matched_distances, dtype=np.float64)
+        random_baseline = np.asarray(random_distances, dtype=np.float64)
+        if matched.size == 0:
+            raise ValueError("Morphology matching audit found no eligible cross-hospital pairs.")
+
+        def summarize(values: np.ndarray) -> dict[str, float]:
+            return {
+                "mean": float(values.mean()),
+                "q05": float(np.quantile(values, 0.05)),
+                "q25": float(np.quantile(values, 0.25)),
+                "median": float(np.median(values)),
+                "q75": float(np.quantile(values, 0.75)),
+                "q95": float(np.quantile(values, 0.95)),
+            }
+
+        return {
+            "pair_count": int(matched.size),
+            "matched": summarize(matched),
+            "random": summarize(random_baseline),
+            "mean_distance_reduction": float(random_baseline.mean() - matched.mean()),
+            "matched_better_fraction": float(np.mean(matched < random_baseline)),
+            "hospital_pair_counts": hospital_pair_counts,
+        }
 
     def sample(self, source_index: int, source_hospital: int, source_image: torch.Tensor) -> int:
         if not 0 <= source_index < len(self.hospital_ids):

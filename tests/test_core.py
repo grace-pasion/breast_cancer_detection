@@ -33,7 +33,7 @@ from context_swap.data import (
 from context_swap.losses import nt_xent_loss
 from context_swap.metrics import binary_classification_metrics
 from context_swap.models import BinaryClassifier, ResNet18
-from context_swap.summarize import _comparison_pairs, summarize_runs
+from context_swap.summarize import _comparison_pairs, _resample_slide_clusters, summarize_runs
 from context_swap.train import _hospital_probe_split, run_experiment
 
 
@@ -184,8 +184,11 @@ def test_morphology_sampler_prefers_matching_ring_occupancy() -> None:
     )
 
     donor_index = sampler.sample(0, 0, base[0][0])
+    audit = sampler.matching_audit(seed=4)
 
     assert donor_index in (2, 4)
+    assert audit["matched"]["mean"] < audit["random"]["mean"]
+    assert len(audit["hospital_pair_counts"]) == 6
 
 
 def test_hospital_dataset_reads_wilds_metadata() -> None:
@@ -368,7 +371,25 @@ def test_binary_metrics_return_auroc_and_auprc() -> None:
 
     assert metrics["auroc"] == 1.0
     assert metrics["auprc"] == 1.0
+    assert metrics["brier_score"] == pytest.approx(0.025)
     assert metrics["count"] == 4
+
+
+def test_slide_cluster_resampling_keeps_clusters_and_hospital_namespaces() -> None:
+    data = {
+        "hospital_ids": np.asarray([1, 1, 1, 1, 2, 2, 2, 2]),
+        "slide_ids": np.asarray([0, 0, 1, 1, 0, 0, 1, 1]),
+    }
+
+    sampled = _resample_slide_clusters(data, np.random.default_rng(4))
+    counts = Counter(
+        (int(data["hospital_ids"][index]), int(data["slide_ids"][index]))
+        for index in sampled
+    )
+
+    assert len(sampled) == 8
+    assert all(count in (0, 2, 4) for count in counts.values())
+    assert {hospital_id for hospital_id, _ in counts} == {1, 2}
 
 
 def test_hospital_probe_split_is_disjoint_and_stratified() -> None:
@@ -558,6 +579,7 @@ def test_simclr_pair_dataset_returns_two_views_and_original_label() -> None:
 def _write_summary_run(run_dir: Path, seed: int) -> None:
     labels = np.asarray([0, 0, 0, 0, 1, 1, 1, 1], dtype=np.int8)
     sample_ids = np.arange(8, dtype=np.int64)
+    slide_ids = np.asarray([0, 1, 2, 3, 0, 1, 2, 3], dtype=np.int64)
     experiments = {}
     for experiment_name, probabilities in (
         ("baseline", [0.1, 0.3, 0.6, 0.7, 0.4, 0.5, 0.8, 0.9]),
@@ -570,6 +592,7 @@ def _write_summary_run(run_dir: Path, seed: int) -> None:
                 run_dir / filename,
                 sample_ids=sample_ids,
                 hospital_ids=np.full(8, hospital_id, dtype=np.int64),
+                slide_ids=slide_ids,
                 labels=labels,
                 probabilities=np.asarray(probabilities, dtype=np.float32),
             )
@@ -580,6 +603,32 @@ def _write_summary_run(run_dir: Path, seed: int) -> None:
                     "mean_feature_cosine_distance": 0.2,
                 },
             }
+    experiments["simclr"]["training_diagnostics"] = {
+        "morphology_match_audit": {
+            "pair_count": 4,
+            "matched": {
+                "mean": 0.1,
+                "q05": 0.0,
+                "q25": 0.05,
+                "median": 0.1,
+                "q75": 0.15,
+                "q95": 0.2,
+            },
+            "random": {
+                "mean": 0.3,
+                "q05": 0.1,
+                "q25": 0.2,
+                "median": 0.3,
+                "q75": 0.4,
+                "q95": 0.5,
+            },
+            "mean_distance_reduction": 0.2,
+            "matched_better_fraction": 0.75,
+            "hospital_pair_counts": [
+                {"source_hospital": 0, "donor_hospital": 3, "pair_count": 4}
+            ],
+        }
+    }
     (run_dir / "results.json").write_text(
         json.dumps(
             {
@@ -631,24 +680,33 @@ def test_summarize_runs_writes_paired_metrics_and_checks_alignment(tmp_path: Pat
         and row["metric"] == "auroc"
         for row in difference_rows
     )
+    assert all(row["bootstrap_replicates"] == "20" for row in difference_rows)
     assert all(path.is_file() for path in outputs.values())
     assert "context_validation" in outputs
+    assert "morphology_match_plot" in outputs
     for chart_key in (
         "performance_validation",
         "paired_validation",
         "hospital_validation",
         "context_validation",
+        "brier_validation",
+        "calibration_validation",
+        "morphology_match_plot",
     ):
         ElementTree.parse(outputs[chart_key])
     with outputs["report"].open() as report:
         assert "Held-out test performance" in report.read()
-    assert len(list(csv.DictReader(outputs["hospital_summary"].open()))) == 8
+    assert len(list(csv.DictReader(outputs["hospital_summary"].open()))) == 12
+    assert len(list(csv.DictReader(outputs["calibration_summary"].open()))) > 0
+    morphology_rows = list(csv.DictReader(outputs["morphology_match_quality"].open()))
+    assert {row["donor_type"] for row in morphology_rows} == {"matched", "random"}
 
     with np.load(second_run / "simclr-test.npz") as artifact:
         np.savez_compressed(
             second_run / "simclr-test.npz",
             sample_ids=artifact["sample_ids"] + 1,
             hospital_ids=artifact["hospital_ids"],
+            slide_ids=artifact["slide_ids"],
             labels=artifact["labels"],
             probabilities=artifact["probabilities"],
         )
@@ -656,6 +714,21 @@ def test_summarize_runs_writes_paired_metrics_and_checks_alignment(tmp_path: Pat
         summarize_runs(
             [first_run, second_run],
             tmp_path / "misaligned-summary",
+            bootstrap_replicates=2,
+        )
+    with np.load(second_run / "simclr-test.npz") as artifact:
+        np.savez_compressed(
+            second_run / "simclr-test.npz",
+            sample_ids=artifact["sample_ids"] - 1,
+            hospital_ids=artifact["hospital_ids"],
+            slide_ids=artifact["slide_ids"] + 1,
+            labels=artifact["labels"],
+            probabilities=artifact["probabilities"],
+        )
+    with pytest.raises(ValueError, match="Unaligned slide_ids"):
+        summarize_runs(
+            [first_run, second_run],
+            tmp_path / "misaligned-slide-summary",
             bootstrap_replicates=2,
         )
 
@@ -745,6 +818,7 @@ def test_analyze_run_reports_primary_validation_auroc_interaction(tmp_path: Path
                     variant_dir / prediction_name,
                     sample_ids=sample_ids,
                     hospital_ids=np.full(len(labels), hospital_id, dtype=np.int64),
+                    slide_ids=np.asarray([0, 1, 2, 3, 0, 1, 2, 3], dtype=np.int64),
                     labels=labels,
                     probabilities=np.asarray(experiment_scores[experiment_name]),
                 )

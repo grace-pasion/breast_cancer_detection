@@ -130,7 +130,8 @@ The output directory contains:
 - `results.json` — configuration and validation/test metrics for each completed
   experiment; it is updated after each pretraining family finishes.
 - `<experiment>-{validation,test}-predictions.npz` — compressed, ordered sample
-  IDs, hospital IDs, labels, and tumor probabilities for paired analysis.
+  IDs, hospital IDs, slide IDs, labels, and tumor probabilities for paired
+  analysis.
 - `<variant>-simclr.pt` — SimCLR encoder and projection-head checkpoint for
   pretrained variants.
 - `<variant>-classifier.pt` — fine-tuned classifier checkpoint.
@@ -180,20 +181,29 @@ context-swap-summarize \
 ```
 
 The analysis report checks completion, unique seeds, matching configurations,
-and sample/label/hospital alignment. It writes a local `analysis-report.html`,
-crisp SVG charts for validation/test performance, paired method effects,
-per-hospital performance, and context sensitivity, plus CSVs containing
+and sample/label/hospital/slide alignment. It writes a local
+`analysis-report.html`, crisp SVG charts for validation/test performance,
+paired method effects, per-hospital performance, context sensitivity, Brier
+scores, reliability diagrams, and the morphology-donor audit, plus CSVs with
 per-seed and mean/std results. Paired contrasts are each method against the
 supervised baseline, plus hospital/random projection against its matching
-frozen-encoder head. Bootstrap intervals resample seeds and, within each seed,
-stratify-resample the same examples for both methods. With one seed, intervals
-reflect example resampling only; they do not represent seed variability.
+frozen-encoder head. Bootstrap intervals resample seeds and whole slides within
+each hospital; all patches on a selected slide are retained together, and
+paired methods use the same sampled slide clusters. Replicates with undefined
+AUROC/AUPRC are excluded, with valid replicate counts reported. With one seed,
+intervals reflect slide resampling only; they do not represent seed
+variability.
 The primary comparison is the validation AUROC interaction between
 cross-hospital context swapping and hospital-direction projection, using
 frozen-encoder heads. AUPRC, test metrics, per-hospital results, and context
 sensitivity are secondary; the test hospital is for final reporting, not
 method selection. `primary_comparison.csv` reports the paired
-label-stratified bootstrap interval for that interaction.
+slide-cluster bootstrap interval for that interaction. Calibration-bin CSVs
+contain per-seed and across-seed reliability data; morphology-match CSVs report
+the matched and same-donor-hospital random descriptor distances, plus
+source/donor-hospital pair counts. These donor diagnostics are descriptive
+training-pool audits, not inferential tests or evidence of semantic histology
+matching.
 
 ## Tests
 

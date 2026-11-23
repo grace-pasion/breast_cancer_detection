@@ -12,7 +12,9 @@ import numpy as np
 from context_swap.metrics import binary_classification_metrics
 
 METRICS = ("auroc", "auprc")
+SUMMARY_METRICS = (*METRICS, "brier_score")
 SPLITS = ("validation", "test")
+CALIBRATION_BIN_COUNT = 10
 PRIMARY_SPLIT = "validation"
 PRIMARY_METRIC = "auroc"
 PRIMARY_EXPERIMENTS = (
@@ -29,6 +31,32 @@ PRIMARY_FORMULA = (
 
 def _scale(value: float, minimum: float, maximum: float, left: float, width: float) -> float:
     return left + width * (value - minimum) / (maximum - minimum)
+
+
+def _calibration_bins(
+    labels: np.ndarray,
+    probabilities: np.ndarray,
+) -> list[dict[str, float | int]]:
+    bin_indices = np.minimum(
+        (probabilities * CALIBRATION_BIN_COUNT).astype(np.int64),
+        CALIBRATION_BIN_COUNT - 1,
+    )
+    rows = []
+    for bin_index in range(CALIBRATION_BIN_COUNT):
+        mask = bin_indices == bin_index
+        if not mask.any():
+            continue
+        rows.append(
+            {
+                "bin": bin_index,
+                "lower": bin_index / CALIBRATION_BIN_COUNT,
+                "upper": (bin_index + 1) / CALIBRATION_BIN_COUNT,
+                "count": int(mask.sum()),
+                "mean_probability": float(probabilities[mask].mean()),
+                "observed_rate": float(labels[mask].mean()),
+            }
+        )
+    return rows
 
 
 def _normalized_configurations(result: dict[str, Any]) -> dict[str, Any]:
@@ -62,7 +90,7 @@ def _read_predictions(
         raise ValueError(f"Prediction artifact does not exist: {artifact_path}")
 
     with np.load(artifact_path, allow_pickle=False) as artifact:
-        required = ("sample_ids", "hospital_ids", "labels", "probabilities")
+        required = ("sample_ids", "hospital_ids", "slide_ids", "labels", "probabilities")
         missing = [key for key in required if key not in artifact]
         if missing:
             raise ValueError(f"{artifact_path} is missing arrays: {missing}")
@@ -74,6 +102,9 @@ def _read_predictions(
         raise ValueError(f"Prediction arrays in {artifact_path} must have equal non-zero lengths.")
     if len(np.unique(values["sample_ids"])) != len(values["sample_ids"]):
         raise ValueError(f"Sample IDs in {artifact_path} must be unique.")
+    for identifier in ("sample_ids", "hospital_ids", "slide_ids"):
+        if not np.issubdtype(values[identifier].dtype, np.integer):
+            raise ValueError(f"{identifier} in {artifact_path} must contain integers.")
     if not np.isin(values["labels"], (0, 1)).all():
         raise ValueError(f"Labels in {artifact_path} must be binary.")
     probabilities = values["probabilities"].astype(np.float64, copy=False)
@@ -88,9 +119,34 @@ def _assert_aligned(
     candidate: dict[str, np.ndarray],
     context: str,
 ) -> None:
-    for key in ("sample_ids", "hospital_ids", "labels"):
+    for key in ("sample_ids", "hospital_ids", "slide_ids", "labels"):
         if not np.array_equal(reference[key], candidate[key]):
             raise ValueError(f"Unaligned {key} in {context}; paired comparison is invalid.")
+
+
+def _resample_slide_clusters(
+    prediction_data: dict[str, np.ndarray],
+    rng: np.random.Generator,
+) -> np.ndarray:
+    clusters_by_hospital: dict[int, dict[int, list[int]]] = {}
+    hospital_ids = prediction_data["hospital_ids"]
+    slide_ids = prediction_data["slide_ids"]
+    if len(hospital_ids) != len(slide_ids):
+        raise ValueError("Hospital and slide IDs must have the same number of entries.")
+    for index in range(len(hospital_ids)):
+        hospital_id = hospital_ids[index]
+        slide_id = slide_ids[index]
+        clusters_by_hospital.setdefault(int(hospital_id), {}).setdefault(
+            int(slide_id), []
+        ).append(index)
+
+    sampled_indices: list[int] = []
+    for slide_groups in clusters_by_hospital.values():
+        slide_ids = sorted(slide_groups)
+        sampled_slide_positions = rng.integers(0, len(slide_ids), size=len(slide_ids))
+        for slide_position in sampled_slide_positions:
+            sampled_indices.extend(slide_groups[slide_ids[int(slide_position)]])
+    return np.asarray(sampled_indices, dtype=np.int64)
 
 
 def _comparison_pairs(experiment_names: set[str]) -> list[tuple[str, str]]:
@@ -127,34 +183,31 @@ def _bootstrap_metric_distributions(
     seed_count = len(per_seed_predictions)
     for _ in range(replicates):
         selected_seeds = rng.integers(0, seed_count, size=seed_count)
+        valid_metrics = {metric: True for metric in METRICS}
         replicate_values = {
             experiment_name: {metric: [] for metric in METRICS}
             for experiment_name in experiment_names
         }
         for seed_index in selected_seeds:
             seed_predictions = per_seed_predictions[int(seed_index)]
-            labels = seed_predictions[experiment_names[0]]["labels"]
-            class_indices = [np.flatnonzero(labels == label) for label in (0, 1)]
-            sample_indices = np.concatenate(
-                [
-                    rng.choice(indices, size=len(indices), replace=True)
-                    for indices in class_indices
-                    if len(indices)
-                ]
-            )
+            reference = seed_predictions[experiment_names[0]]
+            sample_indices = _resample_slide_clusters(reference, rng)
+            labels = reference["labels"][sample_indices]
             for experiment_name in experiment_names:
-                scores = seed_predictions[experiment_name]["probabilities"]
+                scores = seed_predictions[experiment_name]["probabilities"][sample_indices]
                 metrics = binary_classification_metrics(
-                    labels[sample_indices], scores[sample_indices]
+                    labels, scores
                 )
                 for metric in METRICS:
                     metric_value = metrics[metric]
                     if metric_value is not None:
                         replicate_values[experiment_name][metric].append(float(metric_value))
+                    else:
+                        valid_metrics[metric] = False
         for experiment_name in experiment_names:
             for metric in METRICS:
                 method_values = replicate_values[experiment_name][metric]
-                if method_values:
+                if valid_metrics[metric] and len(method_values) == seed_count:
                     values[experiment_name][metric].append(float(np.mean(method_values)))
     return {
         experiment_name: {
@@ -649,6 +702,237 @@ def _plot_site_performance(
     path.write_text("\n".join(svg) + "\n")
 
 
+def _plot_morphology_match_quality(
+    path: Path,
+    summary_rows: list[dict[str, Any]],
+) -> None:
+    rows = sorted(
+        summary_rows,
+        key=lambda row: (row["variant"], row["donor_type"] != "matched"),
+    )
+    width = 1150
+    row_height = 54
+    height = 145 + row_height * len(rows)
+    plot_left, plot_width, row_top = 360, 690, 125
+    max_distance = max((float(row["q95"]) for row in rows), default=1.0)
+    max_distance = max(max_distance * 1.08, 0.01)
+    svg = _svg_start(
+        width,
+        height,
+        "Morphology-matched donor quality audit",
+        "Training-pool descriptor distances only; each random donor is drawn from the same donor hospital as its matched counterpart. Descriptive, not an inferential test.",
+    )
+    for tick in range(6):
+        value = max_distance * tick / 5
+        x = plot_left + plot_width * value / max_distance
+        svg.append(
+            f'<line class="grid" x1="{x:.1f}" y1="112" x2="{x:.1f}" '
+            f'y2="{row_top + len(rows) * row_height - 12:.1f}"/>'
+        )
+        svg.append(_svg_text(x, 113, f"{value:.2f}", "tick", "middle"))
+    svg.append(
+        _svg_text(plot_left + plot_width / 2, 94, "4 × 4 ring-occupancy descriptor distance", "facet", "middle")
+    )
+    for index, row in enumerate(rows):
+        y = row_top + index * row_height
+        label = f"{row['variant']} — {row['donor_type']} donor"
+        svg.append(_svg_text(plot_left - 14, y + 4, label, "label", "end"))
+        color = "#00876c" if row["donor_type"] == "matched" else "#627d98"
+        x05 = _scale(float(row["q05"]), 0, max_distance, plot_left, plot_width)
+        x25 = _scale(float(row["q25"]), 0, max_distance, plot_left, plot_width)
+        x50 = _scale(float(row["median"]), 0, max_distance, plot_left, plot_width)
+        x75 = _scale(float(row["q75"]), 0, max_distance, plot_left, plot_width)
+        x95 = _scale(float(row["q95"]), 0, max_distance, plot_left, plot_width)
+        svg.append(
+            f'<line x1="{x05:.1f}" y1="{y}" x2="{x95:.1f}" y2="{y}" '
+            f'stroke="{color}" stroke-width="2"/>'
+        )
+        svg.append(
+            f'<rect x="{x25:.1f}" y="{y - 9}" width="{max(1.0, x75 - x25):.1f}" '
+            f'height="18" rx="3" fill="{color}" fill-opacity="0.22" '
+            f'stroke="{color}" stroke-width="1.5"/>'
+        )
+        svg.append(
+            f'<line x1="{x50:.1f}" y1="{y - 10}" x2="{x50:.1f}" y2="{y + 10}" '
+            f'stroke="{color}" stroke-width="2.5"/>'
+        )
+        svg.append(
+            _svg_text(
+                plot_left + plot_width + 12,
+                y + 4,
+                f"n≈{float(row['pair_count']):.0f} pairs/seed",
+                "tick",
+            )
+        )
+    svg.append("</svg>")
+    path.write_text("\n".join(svg) + "\n")
+
+
+def _plot_brier_scores(
+    path: Path,
+    split_name: str,
+    summary_rows: list[dict[str, Any]],
+    per_seed_rows: list[dict[str, Any]],
+    seeds: list[int],
+) -> None:
+    rows = [
+        row
+        for row in summary_rows
+        if row["split"] == split_name and row["metric"] == "brier_score"
+    ]
+    experiments = [row["experiment"] for row in rows]
+    observed = [
+        float(row["mean"]) + float(row["std"] or 0.0)
+        for row in rows
+        if row["mean"] is not None
+    ]
+    maximum = min(1.0, max(0.1, max(observed, default=0.1) * 1.15))
+    panel_left = 310
+    panel_width = 760
+    row_height = 30
+    row_top = 115
+    width = 1150
+    height = 126 + row_height * len(experiments) + 32
+    svg = _svg_start(
+        width,
+        height,
+        f"Brier score — {split_name}",
+        "Lower is better. Colored dots are seeds; dark intervals show mean ± SD across seeds.",
+    )
+    for seed_index, run_seed in enumerate(seeds):
+        x = 35 + seed_index * 105
+        svg.append(
+            f'<circle cx="{x}" cy="79" r="4" fill="{SEED_COLORS[seed_index % len(SEED_COLORS)]}"/>'
+        )
+        svg.append(_svg_text(x + 9, 83, f"seed {run_seed}", "tick"))
+    svg.append(_svg_text(panel_left + panel_width / 2, 100, "Brier score", "facet", "middle"))
+    for tick in range(5):
+        value = maximum * tick / 4
+        x = panel_left + panel_width * value / maximum
+        svg.append(
+            f'<line class="grid" x1="{x:.1f}" y1="108" x2="{x:.1f}" '
+            f'y2="{row_top + len(experiments) * row_height - 5:.1f}"/>'
+        )
+        svg.append(_svg_text(x, 109, f"{value:.2f}", "tick", "middle"))
+    for index, experiment in enumerate(experiments):
+        y = row_top + index * row_height
+        svg.append(_svg_text(294, y + 4, experiment, "label", "end"))
+        summary = next(row for row in rows if row["experiment"] == experiment)
+        if summary["mean"] is None:
+            svg.append(_svg_text(panel_left + 8, y + 4, "not defined", "tick"))
+            continue
+        mean = float(summary["mean"])
+        deviation = float(summary["std"] or 0.0)
+        svg.append(
+            f'<line x1="{_scale(max(0.0, mean - deviation), 0, maximum, panel_left, panel_width):.1f}" '
+            f'y1="{y}" x2="{_scale(min(maximum, mean + deviation), 0, maximum, panel_left, panel_width):.1f}" '
+            f'y2="{y}" stroke="#27364b" stroke-width="3" stroke-linecap="round"/>'
+        )
+        for seed_index, run_seed in enumerate(seeds):
+            seed_row = next(
+                (
+                    row
+                    for row in per_seed_rows
+                    if row["seed"] == run_seed
+                    and row["experiment"] == experiment
+                    and row["split"] == split_name
+                ),
+                None,
+            )
+            score = seed_row.get("brier_score") if seed_row else None
+            if score is not None:
+                jitter = (seed_index - (len(seeds) - 1) / 2) * min(
+                    3.0, 16.0 / max(1, len(seeds))
+                )
+                svg.append(
+                    f'<circle cx="{_scale(float(score), 0, maximum, panel_left, panel_width):.1f}" '
+                    f'cy="{y + jitter:.1f}" r="3.3" '
+                    f'fill="{SEED_COLORS[seed_index % len(SEED_COLORS)]}" '
+                    'stroke="white" stroke-width="0.8"/>'
+                )
+        svg.append(
+            f'<circle cx="{_scale(mean, 0, maximum, panel_left, panel_width):.1f}" '
+            f'cy="{y}" r="5" fill="#fbfcfe" stroke="#172b4d" stroke-width="2"/>'
+        )
+    svg.append("</svg>")
+    path.write_text("\n".join(svg) + "\n")
+
+
+def _plot_reliability(
+    path: Path,
+    split_name: str,
+    calibration_rows: list[dict[str, Any]],
+) -> None:
+    rows = [row for row in calibration_rows if row["split"] == split_name]
+    experiments = sorted({row["experiment"] for row in rows})
+    width, height = 1220, 760
+    plot_left, plot_top, plot_size = 82, 100, 590
+    svg = _svg_start(
+        width,
+        height,
+        f"Probability calibration — {split_name}",
+        "Each curve averages occupied equal-width probability bins across seeds; the dashed diagonal is perfect calibration.",
+    )
+    for tick in range(6):
+        value = tick / 5
+        x = plot_left + plot_size * value
+        y = plot_top + plot_size * (1 - value)
+        svg.append(
+            f'<line class="grid" x1="{x:.1f}" y1="{plot_top}" '
+            f'x2="{x:.1f}" y2="{plot_top + plot_size}"/>'
+        )
+        svg.append(
+            f'<line class="grid" x1="{plot_left}" y1="{y:.1f}" '
+            f'x2="{plot_left + plot_size}" y2="{y:.1f}"/>'
+        )
+        svg.append(_svg_text(x, plot_top + plot_size + 22, f"{value:.1f}", "tick", "middle"))
+        svg.append(_svg_text(plot_left - 12, y + 4, f"{value:.1f}", "tick", "end"))
+    svg.append(
+        f'<line x1="{plot_left}" y1="{plot_top + plot_size}" '
+        f'x2="{plot_left + plot_size}" y2="{plot_top}" stroke="#7b8794" '
+        'stroke-width="1.5" stroke-dasharray="6 5"/>'
+    )
+    svg.append(
+        _svg_text(plot_left + plot_size / 2, plot_top + plot_size + 52, "Mean predicted probability", "facet", "middle")
+    )
+    svg.append(
+        f'<text class="facet" x="22" y="{plot_top + plot_size / 2}" '
+        f'transform="rotate(-90 22 {plot_top + plot_size / 2})" text-anchor="middle">'
+        "Observed positive rate</text>"
+    )
+    for experiment_index, experiment in enumerate(experiments):
+        color = f"hsl({(experiment_index * 137.508) % 360:.1f},60%,40%)"
+        experiment_rows = sorted(
+            (row for row in rows if row["experiment"] == experiment),
+            key=lambda row: row["mean_probability"],
+        )
+        if experiment_rows:
+            points = " ".join(
+                f'{plot_left + plot_size * float(row["mean_probability"]):.1f},'
+                f'{plot_top + plot_size * (1 - float(row["observed_rate"])):.1f}'
+                for row in experiment_rows
+            )
+            svg.append(
+                f'<polyline points="{points}" fill="none" stroke="{color}" '
+                'stroke-width="2" stroke-linejoin="round"/>'
+            )
+            for row in experiment_rows:
+                x = plot_left + plot_size * float(row["mean_probability"])
+                y = plot_top + plot_size * (1 - float(row["observed_rate"]))
+                svg.append(
+                    f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3.5" fill="{color}" '
+                    'stroke="white" stroke-width="0.8"/>'
+                )
+        legend_y = 105 + experiment_index * 28
+        svg.append(
+            f'<line x1="730" y1="{legend_y}" x2="760" y2="{legend_y}" '
+            f'stroke="{color}" stroke-width="3"/>'
+        )
+        svg.append(_svg_text(770, legend_y + 4, experiment, "label"))
+    svg.append("</svg>")
+    path.write_text("\n".join(svg) + "\n")
+
+
 def _write_html_report(
     path: Path,
     seeds: list[int],
@@ -666,6 +950,11 @@ def _write_html_report(
         ("context_test", "Test context sensitivity"),
         ("hospital_validation", "Validation performance by hospital"),
         ("hospital_test", "Test performance by hospital"),
+        ("brier_validation", "Validation Brier score"),
+        ("brier_test", "Test Brier score"),
+        ("calibration_validation", "Validation reliability diagram"),
+        ("calibration_test", "Test reliability diagram"),
+        ("morphology_match_plot", "Morphology donor matching audit"),
     ]
     image_sections = []
     for key, title in images:
@@ -695,6 +984,7 @@ def _write_html_report(
         f"<td>{html.escape(str(row['metric']).upper())}</td>"
         f"<td>{float(row['mean_delta']):+.4f}</td>"
         f"<td>[{float(row['ci_95_lower']):+.4f}, {float(row['ci_95_upper']):+.4f}]</td>"
+        f"<td>{row['bootstrap_replicates']}</td>"
         "</tr>"
         for row in paired_rows
     )
@@ -707,7 +997,8 @@ def _write_html_report(
         primary_section = (
             '<section class="card"><h2>Primary comparison</h2>'
             "<p>Not available: this run lacks one or more required frozen-encoder "
-            "SimCLR/cross-hospital projection conditions, or AUROC is undefined.</p></section>"
+            "SimCLR/cross-hospital projection conditions, AUROC is undefined, or no valid "
+            "slide-cluster bootstrap replicates were available.</p></section>"
         )
     else:
         primary_section = (
@@ -715,10 +1006,11 @@ def _write_html_report(
             "<p>Difference-in-differences for hospital-direction projection, comparing "
             "cross-hospital context-swapped SimCLR with ordinary SimCLR.</p>"
             f"<p><code>{html.escape(str(primary_result['formula']))}</code></p>"
-            f"<p>Estimate: {float(primary_result['estimate']):+.4f}; paired 95% bootstrap "
+            f"<p>Estimate: {float(primary_result['estimate']):+.4f}; paired 95% slide-cluster bootstrap "
             f"interval: [{float(primary_result['ci_95_lower']):+.4f}, "
             f"{float(primary_result['ci_95_upper']):+.4f}]; "
-            f"seeds: {primary_result['n_seeds']}.</p>"
+            f"seeds: {primary_result['n_seeds']}; valid replicates: "
+            f"{primary_result['bootstrap_replicates']}.</p>"
             f"<p>{html.escape(str(primary_result['interpretation']))}</p></section>"
         )
     path.write_text(
@@ -743,8 +1035,9 @@ def _write_html_report(
         "All method comparisons use aligned predictions on the same held-out examples. "
         "The test hospital is for final reporting, not method selection.</p>"
         f'<p class="note">Seed-level points are shown directly; mean ± SD describes run variability. '
-        f"Paired bootstrap intervals resample seeds and the same stratified examples for both methods. "
-        f"With one seed, intervals reflect example resampling only and do not estimate seed variability.</p>"
+        f"Paired intervals resample seeds and whole held-out slide clusters, using the same slide draws "
+        f"for every method. Replicates with undefined AUROC/AUPRC are excluded; their valid count is reported. "
+        f"With one seed, intervals reflect slide resampling only and do not estimate seed variability.</p>"
         f"{csv_links}</section>"
         + primary_section
         + "".join(image_sections)
@@ -754,7 +1047,8 @@ def _write_html_report(
         + summary_table_rows
         + "</tbody></table></section>"
         + '<section class="card"><h2>Paired effects</h2><table><thead><tr>'
-        "<th>Contrast</th><th>Split</th><th>Metric</th><th>Mean Δ</th><th>Paired 95% bootstrap interval</th>"
+        "<th>Contrast</th><th>Split</th><th>Metric</th><th>Mean Δ</th>"
+        "<th>Paired 95% cluster-bootstrap interval</th><th>Valid resamples</th>"
         "</tr></thead><tbody>"
         + paired_table_rows
         + "</tbody></table></section></main></body></html>\n"
@@ -843,7 +1137,7 @@ def summarize_runs(
                         **metrics,
                     }
                 )
-                for metric in METRICS:
+                for metric in SUMMARY_METRICS:
                     value = metrics[metric]
                     if value is not None:
                         values_by_method.setdefault(
@@ -853,7 +1147,7 @@ def summarize_runs(
     summary_rows: list[dict[str, Any]] = []
     for experiment_name in sorted(expected_experiments):
         for split_name in SPLITS:
-            for metric in METRICS:
+            for metric in SUMMARY_METRICS:
                 values = values_by_method.get((experiment_name, split_name, metric), [])
                 summary_rows.append(
                     {
@@ -868,6 +1162,10 @@ def summarize_runs(
 
     hospital_seed_rows: list[dict[str, Any]] = []
     hospital_values: dict[tuple[str, str, int, str], list[float]] = {}
+    calibration_seed_rows: list[dict[str, Any]] = []
+    calibration_values: dict[tuple[str, str, int], list[dict[str, float | int]]] = {}
+    morphology_audit_rows: list[dict[str, Any]] = []
+    morphology_hospital_rows: list[dict[str, Any]] = []
     context_rows: list[dict[str, Any]] = []
     context_values: dict[tuple[str, str, str], list[float]] = {}
     context_metric_names = {
@@ -876,16 +1174,56 @@ def summarize_runs(
         "mean_hospital_direction_alignment",
     }
     for run_seed, _, experiments in runs:
+        audits_by_variant: dict[str, dict[str, Any]] = {}
+        for experiment_name, experiment in experiments.items():
+            diagnostics = experiment.get("training_diagnostics", {})
+            audit = diagnostics.get("morphology_match_audit")
+            if audit is None:
+                continue
+            variant = str(experiment.get("pretraining_variant", experiment_name))
+            if variant in audits_by_variant and audits_by_variant[variant] != audit:
+                raise ValueError(f"Inconsistent morphology matching audits for {variant}, seed {run_seed}.")
+            audits_by_variant[variant] = audit
+        for variant, audit in sorted(audits_by_variant.items()):
+            pair_count = int(audit["pair_count"])
+            for donor_type in ("matched", "random"):
+                distribution = audit[donor_type]
+                morphology_audit_rows.append(
+                    {
+                        "seed": run_seed,
+                        "variant": variant,
+                        "donor_type": donor_type,
+                        "pair_count": pair_count,
+                        **distribution,
+                        "mean_distance_reduction": float(audit["mean_distance_reduction"]),
+                        "matched_better_fraction": float(audit["matched_better_fraction"]),
+                    }
+                )
+            for pair in audit["hospital_pair_counts"]:
+                morphology_hospital_rows.append(
+                    {"seed": run_seed, "variant": variant, **pair}
+                )
         for experiment_name, experiment in experiments.items():
             for split_name in SPLITS:
                 data = predictions[run_seed][experiment_name][split_name]
+                for bin_row in _calibration_bins(data["labels"], data["probabilities"]):
+                    calibration_row = {
+                        "seed": run_seed,
+                        "experiment": experiment_name,
+                        "split": split_name,
+                        **bin_row,
+                    }
+                    calibration_seed_rows.append(calibration_row)
+                    calibration_values.setdefault(
+                        (experiment_name, split_name, int(bin_row["bin"])), []
+                    ).append(bin_row)
                 for hospital_id in np.unique(data["hospital_ids"]):
                     mask = data["hospital_ids"] == hospital_id
                     metrics = binary_classification_metrics(
                         data["labels"][mask],
                         data["probabilities"][mask],
                     )
-                    for metric in METRICS:
+                    for metric in SUMMARY_METRICS:
                         value = metrics[metric]
                         hospital_seed_rows.append(
                             {
@@ -951,6 +1289,48 @@ def summarize_runs(
         }
         for (experiment_name, split_name, metric), values in sorted(context_values.items())
     ]
+    calibration_summary_rows = [
+        {
+            "experiment": experiment_name,
+            "split": split_name,
+            "bin": bin_index,
+            "lower": bin_index / CALIBRATION_BIN_COUNT,
+            "upper": (bin_index + 1) / CALIBRATION_BIN_COUNT,
+            "n_seeds": len(values),
+            "mean_count": float(np.mean([row["count"] for row in values])),
+            "mean_probability": float(np.mean([row["mean_probability"] for row in values])),
+            "observed_rate": float(np.mean([row["observed_rate"] for row in values])),
+        }
+        for (experiment_name, split_name, bin_index), values in sorted(calibration_values.items())
+    ]
+    morphology_summary_rows = []
+    morphology_groups = sorted(
+        {(row["variant"], row["donor_type"]) for row in morphology_audit_rows}
+    )
+    for variant, donor_type in morphology_groups:
+        rows = [
+            row
+            for row in morphology_audit_rows
+            if row["variant"] == variant and row["donor_type"] == donor_type
+        ]
+        morphology_summary_rows.append(
+            {
+                "variant": variant,
+                "donor_type": donor_type,
+                "n_seeds": len(rows),
+                "pair_count": float(np.mean([row["pair_count"] for row in rows])),
+                **{
+                    statistic: float(np.mean([row[statistic] for row in rows]))
+                    for statistic in ("mean", "q05", "q25", "median", "q75", "q95")
+                },
+                "mean_distance_reduction": float(
+                    np.mean([row["mean_distance_reduction"] for row in rows])
+                ),
+                "matched_better_fraction": float(
+                    np.mean([row["matched_better_fraction"] for row in rows])
+                ),
+            }
+        )
 
     rng = np.random.default_rng(seed)
     difference_rows: list[dict[str, Any]] = []
@@ -1009,6 +1389,7 @@ def summarize_runs(
                         "mean_delta": float(np.mean(deltas)),
                         "ci_95_lower": float(lower),
                         "ci_95_upper": float(upper),
+                        "bootstrap_replicates": len(bootstrap_deltas),
                     }
                 )
 
@@ -1019,10 +1400,24 @@ def summarize_runs(
     hospital_summary_path = output_dir / "hospital_metrics_summary.csv"
     context_path = output_dir / "context_sensitivity_by_seed.csv"
     context_summary_path = output_dir / "context_sensitivity_summary.csv"
+    calibration_seed_path = output_dir / "calibration_bins_by_seed.csv"
+    calibration_summary_path = output_dir / "calibration_bins_summary.csv"
+    morphology_audit_path = output_dir / "morphology_match_quality.csv"
+    morphology_summary_path = output_dir / "morphology_match_summary.csv"
+    morphology_hospital_path = output_dir / "morphology_hospital_pairs.csv"
     primary_path = output_dir / "primary_comparison.csv"
     _write_csv(
         per_seed_path,
-        ["seed", "experiment", "split", "count", "positive_rate", "auroc", "auprc"],
+        [
+            "seed",
+            "experiment",
+            "split",
+            "count",
+            "positive_rate",
+            "auroc",
+            "auprc",
+            "brier_score",
+        ],
         per_seed_rows,
     )
     _write_csv(
@@ -1041,6 +1436,7 @@ def summarize_runs(
             "mean_delta",
             "ci_95_lower",
             "ci_95_upper",
+            "bootstrap_replicates",
         ],
         difference_rows,
     )
@@ -1073,6 +1469,77 @@ def summarize_runs(
         ["experiment", "split", "metric", "n_seeds", "mean", "std"],
         context_summary_rows,
     )
+    _write_csv(
+        calibration_seed_path,
+        [
+            "seed",
+            "experiment",
+            "split",
+            "bin",
+            "lower",
+            "upper",
+            "count",
+            "mean_probability",
+            "observed_rate",
+        ],
+        calibration_seed_rows,
+    )
+    _write_csv(
+        calibration_summary_path,
+        [
+            "experiment",
+            "split",
+            "bin",
+            "lower",
+            "upper",
+            "n_seeds",
+            "mean_count",
+            "mean_probability",
+            "observed_rate",
+        ],
+        calibration_summary_rows,
+    )
+    _write_csv(
+        morphology_audit_path,
+        [
+            "seed",
+            "variant",
+            "donor_type",
+            "pair_count",
+            "mean",
+            "q05",
+            "q25",
+            "median",
+            "q75",
+            "q95",
+            "mean_distance_reduction",
+            "matched_better_fraction",
+        ],
+        morphology_audit_rows,
+    )
+    _write_csv(
+        morphology_summary_path,
+        [
+            "variant",
+            "donor_type",
+            "n_seeds",
+            "pair_count",
+            "mean",
+            "q05",
+            "q25",
+            "median",
+            "q75",
+            "q95",
+            "mean_distance_reduction",
+            "matched_better_fraction",
+        ],
+        morphology_summary_rows,
+    )
+    _write_csv(
+        morphology_hospital_path,
+        ["seed", "variant", "source_hospital", "donor_hospital", "pair_count"],
+        morphology_hospital_rows,
+    )
     primary_rows = [primary_result] if primary_result is not None else []
     _write_csv(
         primary_path,
@@ -1098,8 +1565,17 @@ def summarize_runs(
         "hospital_summary": hospital_summary_path,
         "context_by_seed": context_path,
         "context_summary": context_summary_path,
+        "calibration_by_seed": calibration_seed_path,
+        "calibration_summary": calibration_summary_path,
         "primary_comparison": primary_path,
+        "morphology_match_quality": morphology_audit_path,
+        "morphology_match_summary": morphology_summary_path,
+        "morphology_hospital_pairs": morphology_hospital_path,
     }
+    if morphology_summary_rows:
+        morphology_plot_path = output_dir / "morphology-match-quality.svg"
+        _plot_morphology_match_quality(morphology_plot_path, morphology_summary_rows)
+        outputs["morphology_match_plot"] = morphology_plot_path
     for split_name in SPLITS:
         performance_path = output_dir / f"performance-{split_name}.svg"
         _plot_performance(
@@ -1112,6 +1588,18 @@ def summarize_runs(
         site_path = output_dir / f"hospital-performance-{split_name}.svg"
         _plot_site_performance(site_path, split_name, hospital_summary_rows, hospital_seed_rows)
         outputs[f"hospital_{split_name}"] = site_path
+        brier_path = output_dir / f"brier-score-{split_name}.svg"
+        _plot_brier_scores(
+            brier_path,
+            split_name,
+            summary_rows,
+            per_seed_rows,
+            sorted(seen_seeds),
+        )
+        outputs[f"brier_{split_name}"] = brier_path
+        calibration_path = output_dir / f"calibration-{split_name}.svg"
+        _plot_reliability(calibration_path, split_name, calibration_summary_rows)
+        outputs[f"calibration_{split_name}"] = calibration_path
         if any(row["split"] == split_name for row in context_summary_rows):
             context_plot_path = output_dir / f"context-sensitivity-{split_name}.svg"
             _plot_context_sensitivity(
