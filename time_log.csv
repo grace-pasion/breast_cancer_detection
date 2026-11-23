@@ -1,2 +1,3 @@
 Date,Hours,Activity
 11/18,3,I created an outline of what I want my experiments to look like. I started working on the preliminary coding stuff.
+11/22,4,"Expanded the SimCLR study with hospital-diverse comparisons, matched-donor and repeated-seed analyses, slide-aware calibration and donor audits, metric/reporting updates, and a study audit and paper scaffold."
