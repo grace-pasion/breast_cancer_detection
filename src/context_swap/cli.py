@@ -10,7 +10,10 @@ from context_swap.train import run_experiment
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Compare supervised and SimCLR context-swap models on Camelyon17-WILDS."
+        description=(
+            "Compare supervised, context-swap, and hospital-diverse SimCLR models "
+            "on Camelyon17-WILDS."
+        )
     )
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     parser.add_argument("--output-dir", type=Path, default=Path("outputs"))
@@ -19,7 +22,7 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="+",
         choices=VARIANTS,
         default=list(VARIANTS),
-        help="Experiments to run. The default runs all four proposal variants.",
+        help="Pretraining families to run. The default runs all five families.",
     )
     parser.add_argument("--pretrain-epochs", type=int, default=50)
     parser.add_argument("--classifier-epochs", type=int, default=20)

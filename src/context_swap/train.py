@@ -2,22 +2,27 @@ from __future__ import annotations
 
 import json
 import random
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import torch
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
 from torch import nn
-from torch.utils.data import DataLoader, Dataset
+from torch.nn import functional as F
+from torch.utils.data import DataLoader, Dataset, Subset
 
 from context_swap.config import ExperimentConfig
 from context_swap.data import (
     CamelyonSplits,
     HospitalImageDataset,
     LabeledViewDataset,
+    PairMode,
     SensitivityDataset,
     SimCLRPairDataset,
-    SwapMode,
 )
 from context_swap.losses import nt_xent_loss
 from context_swap.metrics import binary_classification_metrics
@@ -64,7 +69,7 @@ def _loader(
 def _pretrain_simclr(
     model: SimCLRModel,
     dataset: HospitalImageDataset,
-    swap_mode: SwapMode | None,
+    swap_mode: PairMode | None,
     config: ExperimentConfig,
     device: torch.device,
 ) -> None:
@@ -101,7 +106,11 @@ def _fit_classifier(
     dataset: HospitalImageDataset,
     config: ExperimentConfig,
     device: torch.device,
+    freeze_encoder: bool = False,
 ) -> None:
+    if freeze_encoder:
+        for parameter in model.encoder.parameters():
+            parameter.requires_grad_(False)
     training_data = LabeledViewDataset(dataset, augment=True)
     loader = _loader(
         training_data,
@@ -111,10 +120,13 @@ def _fit_classifier(
         seed=config.seed,
         device=device,
     )
-    optimizer = torch.optim.AdamW(model.parameters(), lr=config.learning_rate)
+    trainable_parameters = [parameter for parameter in model.parameters() if parameter.requires_grad]
+    optimizer = torch.optim.AdamW(trainable_parameters, lr=config.learning_rate)
     criterion = nn.BCEWithLogitsLoss()
     for epoch in range(config.classifier_epochs):
         model.train()
+        if freeze_encoder:
+            model.encoder.eval()
         losses: list[float] = []
         for images, labels, _ in loader:
             images = images.to(device, non_blocking=True)
@@ -164,6 +176,7 @@ def _context_sensitivity(
     train_donors: HospitalImageDataset,
     config: ExperimentConfig,
     device: torch.device,
+    hospital_direction: torch.Tensor | None = None,
 ) -> dict[str, float | int]:
     dataset = SensitivityDataset(
         source=source,
@@ -182,31 +195,175 @@ def _context_sensitivity(
     )
     model.eval()
     changes: list[float] = []
+    feature_cosine_distances: list[float] = []
+    direction_alignments: list[float] = []
     for images in loader:
         batch_size, views, channels, height, width = images.shape
-        logits = model(
-            images.reshape(batch_size * views, channels, height, width).to(
-                device, non_blocking=True
-            )
+        flattened = images.reshape(batch_size * views, channels, height, width).to(
+            device, non_blocking=True
         )
+        features = model.forward_features(flattened).reshape(batch_size, views, -1)
+        logits = model.head(features.reshape(batch_size * views, -1)).squeeze(1)
         probabilities = torch.sigmoid(logits).reshape(batch_size, views)
         per_center = (probabilities[:, 1:] - probabilities[:, :1]).abs().mean(dim=1)
         changes.extend(per_center.cpu().tolist())
-    return {
+        deltas = features[:, 1:] - features[:, :1]
+        cosine_distances = 1 - F.cosine_similarity(
+            features[:, :1], features[:, 1:], dim=-1
+        )
+        feature_cosine_distances.extend(cosine_distances.mean(dim=1).cpu().tolist())
+        if hospital_direction is not None:
+            normalized_deltas = F.normalize(deltas, dim=-1)
+            alignments = (normalized_deltas @ hospital_direction.to(device)).abs().mean(dim=1)
+            direction_alignments.extend(alignments.cpu().tolist())
+    metrics: dict[str, float | int] = {
         "mean_absolute_probability_change": float(np.mean(changes)),
+        "mean_feature_cosine_distance": float(np.mean(feature_cosine_distances)),
         "center_count": len(changes),
         "contexts_per_center": config.sensitivity_contexts,
     }
+    if hospital_direction is not None:
+        metrics["mean_hospital_direction_alignment"] = float(np.mean(direction_alignments))
+    return metrics
 
 
-def _variant_swap_mode(variant: str) -> SwapMode | None:
+def _variant_swap_mode(variant: str) -> PairMode | None:
     if variant == "baseline":
         return None
     if variant == "simclr":
         return None
-    if variant in ("same-hospital", "cross-hospital"):
+    if variant in ("same-hospital", "cross-hospital", "hospital-diverse"):
         return variant
     raise ValueError(f"Unknown experiment variant: {variant}")
+
+
+@torch.inference_mode()
+def _training_features(
+    encoder: nn.Module,
+    dataset: HospitalImageDataset,
+    config: ExperimentConfig,
+    device: torch.device,
+    max_per_hospital: int = 512,
+) -> tuple[torch.Tensor, list[int]]:
+    grouped_indices: dict[int, list[int]] = {}
+    for index, hospital_id in enumerate(dataset.hospital_ids):
+        grouped_indices.setdefault(hospital_id, []).append(index)
+    if len(grouped_indices) < 2:
+        raise ValueError("Hospital-direction analysis requires at least two training hospitals.")
+
+    sampler = random.Random(config.seed)
+    sample_count = min(max_per_hospital, min(map(len, grouped_indices.values())))
+    if sample_count < 2:
+        raise ValueError("Hospital-direction analysis requires at least two images per hospital.")
+    selected_indices: list[int] = []
+    for hospital_id in sorted(grouped_indices):
+        indices = grouped_indices[hospital_id]
+        if len(indices) > sample_count:
+            selected_indices.extend(sampler.sample(indices, sample_count))
+        else:
+            selected_indices.extend(indices)
+
+    subset = Subset(LabeledViewDataset(dataset, augment=False), selected_indices)
+    loader = _loader(
+        subset,
+        config.batch_size,
+        config.num_workers,
+        shuffle=False,
+        seed=config.seed,
+        device=device,
+    )
+    encoder.eval()
+    feature_batches: list[torch.Tensor] = []
+    hospital_ids: list[int] = []
+    for images, _, batch_hospitals in loader:
+        feature_batches.append(encoder(images.to(device, non_blocking=True)).cpu())
+        hospital_ids.extend(int(value) for value in batch_hospitals.tolist())
+    return torch.cat(feature_batches), hospital_ids
+
+
+def _hospital_direction(features: torch.Tensor, hospital_ids: list[int]) -> torch.Tensor:
+    hospitals = sorted(set(hospital_ids))
+    if len(hospitals) < 2:
+        raise ValueError("Hospital-direction estimation requires at least two hospitals.")
+    centroids = torch.stack(
+        [
+            features[torch.tensor([value == hospital for value in hospital_ids])].mean(dim=0)
+            for hospital in hospitals
+        ]
+    )
+    centered_centroids = centroids - centroids.mean(dim=0, keepdim=True)
+    _, singular_values, right_vectors = torch.linalg.svd(centered_centroids, full_matrices=False)
+    if not singular_values.numel() or singular_values[0] <= torch.finfo(features.dtype).eps:
+        raise ValueError("Training hospital centroids do not define a non-zero direction.")
+    direction = F.normalize(right_vectors[0], dim=0)
+    if not torch.isfinite(direction).all() or torch.linalg.vector_norm(direction) == 0:
+        raise ValueError("Could not estimate a finite hospital direction from training features.")
+    return direction
+
+
+def _hospital_probe_split(hospital_ids: list[int], seed: int) -> tuple[list[int], list[int]]:
+    grouped_indices: dict[int, list[int]] = {}
+    for index, hospital_id in enumerate(hospital_ids):
+        grouped_indices.setdefault(hospital_id, []).append(index)
+    train_indices: list[int] = []
+    test_indices: list[int] = []
+    sampler = random.Random(seed)
+    for hospital_id in sorted(grouped_indices):
+        indices = grouped_indices[hospital_id].copy()
+        if len(indices) < 2:
+            raise ValueError(
+                f"Hospital probe needs at least two training feature samples per hospital; "
+                f"hospital {hospital_id} has {len(indices)}."
+            )
+        sampler.shuffle(indices)
+        test_count = max(1, round(len(indices) * 0.2))
+        test_count = min(test_count, len(indices) - 1)
+        test_indices.extend(indices[:test_count])
+        train_indices.extend(indices[test_count:])
+    return train_indices, test_indices
+
+
+def _hospital_probe_accuracy(
+    features: torch.Tensor,
+    hospital_ids: list[int],
+    seed: int,
+) -> float:
+    train_indices, test_indices = _hospital_probe_split(hospital_ids, seed)
+    labels = np.asarray(hospital_ids)
+    feature_array = features.numpy()
+    probe = make_pipeline(
+        StandardScaler(),
+        LogisticRegression(max_iter=300, random_state=seed),
+    )
+    probe.fit(feature_array[train_indices], labels[train_indices])
+    predictions = probe.predict(feature_array[test_indices])
+    return float(np.mean(predictions == labels[test_indices]))
+
+
+def _projection_vector(mode: str, hospital_direction: torch.Tensor, seed: int) -> torch.Tensor | None:
+    if mode == "none":
+        return None
+    if mode == "hospital":
+        return hospital_direction
+    if mode == "random":
+        generator = torch.Generator().manual_seed(seed)
+        random_direction = torch.randn(hospital_direction.shape, generator=generator)
+        return F.normalize(random_direction, dim=0)
+    raise ValueError(f"Unknown projection mode: {mode}")
+
+
+def _project_features(features: torch.Tensor, direction: torch.Tensor) -> torch.Tensor:
+    direction = F.normalize(direction, dim=0)
+    return features - (features @ direction[:, None]) * direction[None, :]
+
+
+def _projection_variance_fraction(features: torch.Tensor, direction: torch.Tensor) -> float:
+    direction = F.normalize(direction, dim=0)
+    total_variance = features.var(dim=0, unbiased=False).sum()
+    if total_variance <= torch.finfo(features.dtype).eps:
+        raise ValueError("Cannot measure projection variance for constant training features.")
+    removed_variance = (features @ direction).var(unbiased=False)
+    return float((removed_variance / total_variance).item())
 
 
 def run_variant(
@@ -215,19 +372,25 @@ def run_variant(
     config: ExperimentConfig,
     device: torch.device | None = None,
 ) -> dict[str, Any]:
-    """Train and evaluate one experiment variant."""
+    """Train one pretraining family and its projection-control classifiers."""
     if variant not in config.variants:
         raise ValueError(f"Variant {variant!r} is not selected in the experiment config.")
     _seed_everything(config.seed)
     device = device or _resolve_device(config.device)
     print(f"\n== {variant} on {device} ==")
 
-    encoder = None
+    hospital_direction: torch.Tensor | None = None
+    training_diagnostics: dict[str, Any] = {}
     if variant != "baseline":
-        swap_mode = _variant_swap_mode(variant)
         contrastive_model = SimCLRModel().to(device)
-        _pretrain_simclr(contrastive_model, splits.train, swap_mode, config, device)
-        encoder = contrastive_model.encoder
+        _pretrain_simclr(
+            contrastive_model,
+            splits.train,
+            _variant_swap_mode(variant),
+            config,
+            device,
+        )
+        pretrained_encoder = contrastive_model.encoder
         checkpoint = config.output_dir / f"{variant}-simclr.pt"
         checkpoint.parent.mkdir(parents=True, exist_ok=True)
         torch.save(
@@ -240,27 +403,119 @@ def run_variant(
         )
         del contrastive_model
 
-    classifier = BinaryClassifier(encoder).to(device)
-    _fit_classifier(classifier, splits.train, config, device)
-    classifier_path = config.output_dir / f"{variant}-classifier.pt"
-    classifier_path.parent.mkdir(parents=True, exist_ok=True)
-    torch.save(
-        {
-            "variant": variant,
-            "state_dict": classifier.state_dict(),
-            "seed": config.seed,
-        },
-        classifier_path,
-    )
-
-    results: dict[str, Any] = {"variant": variant}
-    for split_name, split in (("validation", splits.validation), ("test", splits.test)):
-        results[split_name] = _predict(classifier, split, config, device)
-        results[split_name]["context_sensitivity"] = _context_sensitivity(
-            classifier, split, splits.train, config, device
+        features, sampled_hospitals = _training_features(
+            pretrained_encoder, splits.train, config, device
         )
-        print(f"  {split_name}: {json.dumps(results[split_name], sort_keys=True)}")
-    return results
+        probe_train_indices, probe_test_indices = _hospital_probe_split(
+            sampled_hospitals, config.seed
+        )
+        direction_hospitals = [sampled_hospitals[index] for index in probe_train_indices]
+        hospital_direction = _hospital_direction(
+            features[probe_train_indices], direction_hospitals
+        )
+        probe_before = _hospital_probe_accuracy(features, sampled_hospitals, config.seed)
+        probe_after_hospital = _hospital_probe_accuracy(
+            _project_features(features, hospital_direction), sampled_hospitals, config.seed
+        )
+        training_diagnostics = {
+            "hospital_probe_accuracy_before_projection": probe_before,
+            "hospital_probe_accuracy_after_hospital_projection": probe_after_hospital,
+            "hospital_direction_training_samples": len(probe_train_indices),
+            "hospital_probe_evaluation_samples": len(probe_test_indices),
+            "hospital_direction_hospitals": sorted(set(sampled_hospitals)),
+            "hospital_projection_variance_fraction": _projection_variance_fraction(
+                features, hospital_direction
+            ),
+        }
+        projection_modes = (
+            ("finetune", "none", "hospital", "random")
+            if variant in ("simclr", "cross-hospital", "hospital-diverse")
+            else ("finetune",)
+        )
+    else:
+        pretrained_encoder = None
+        projection_modes = ("finetune",)
+
+    experiment_results: dict[str, Any] = {}
+    for training_mode in projection_modes:
+        _seed_everything(config.seed)
+        classifier_encoder = deepcopy(pretrained_encoder) if pretrained_encoder is not None else None
+        projection_mode = "none" if training_mode == "finetune" else training_mode
+        projection = (
+            _projection_vector(projection_mode, hospital_direction, config.seed)
+            if hospital_direction is not None
+            else None
+        )
+        classifier = BinaryClassifier(classifier_encoder, projection).to(device)
+        freeze_encoder = training_mode != "finetune"
+        _fit_classifier(classifier, splits.train, config, device, freeze_encoder)
+
+        experiment_name = (
+            variant
+            if training_mode == "finetune"
+            else f"{variant}-frozen"
+            if projection_mode == "none"
+            else f"{variant}-{projection_mode}-projected"
+        )
+        classifier_path = config.output_dir / f"{experiment_name}-classifier.pt"
+        classifier_path.parent.mkdir(parents=True, exist_ok=True)
+        torch.save(
+            {
+                "variant": experiment_name,
+                "state_dict": classifier.state_dict(),
+                "seed": config.seed,
+                "projection_mode": projection_mode,
+                "freeze_encoder": freeze_encoder,
+            },
+            classifier_path,
+        )
+
+        applied_probe_accuracy: float | None = None
+        if variant != "baseline":
+            if projection_mode == "none":
+                applied_probe_accuracy = probe_before
+            else:
+                assert projection is not None
+                applied_probe_accuracy = _hospital_probe_accuracy(
+                    _project_features(features, projection),
+                    sampled_hospitals,
+                    config.seed,
+                )
+        result: dict[str, Any] = {
+            "variant": experiment_name,
+            "pretraining_variant": variant,
+            "projection_mode": projection_mode,
+            "training_diagnostics": {
+                **training_diagnostics,
+                "hospital_probe_accuracy_after_applied_projection": applied_probe_accuracy,
+                "applied_projection_variance_fraction": (
+                    _projection_variance_fraction(features, projection)
+                    if projection is not None
+                    else 0.0
+                )
+                if variant != "baseline"
+                else None,
+                "downstream_training_mode": (
+                    "fine-tuned" if training_mode == "finetune" else "frozen-encoder-linear-head"
+                ),
+            },
+        }
+        for split_name, split in (("validation", splits.validation), ("test", splits.test)):
+            result[split_name] = _predict(classifier, split, config, device)
+            result[split_name]["context_sensitivity"] = _context_sensitivity(
+                classifier,
+                split,
+                splits.train,
+                config,
+                device,
+                hospital_direction if freeze_encoder else None,
+            )
+            print(
+                f"  {experiment_name} {split_name}: "
+                f"{json.dumps(result[split_name], sort_keys=True)}"
+            )
+        experiment_results[experiment_name] = result
+    return experiment_results
 
 
 def run_experiment(
@@ -282,6 +537,6 @@ def run_experiment(
     }
     results_path = config.output_dir / "results.json"
     for variant in config.variants:
-        results["experiments"][variant] = run_variant(variant, splits, config, device)
+        results["experiments"].update(run_variant(variant, splits, config, device))
         results_path.write_text(json.dumps(results, indent=2, sort_keys=True) + "\n")
     return results

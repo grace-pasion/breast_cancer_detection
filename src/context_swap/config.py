@@ -8,6 +8,7 @@ VARIANTS = (
     "simclr",
     "same-hospital",
     "cross-hospital",
+    "hospital-diverse",
 )
 
 

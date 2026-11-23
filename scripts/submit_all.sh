@@ -35,7 +35,7 @@ cancel_on_failure() {
 trap cancel_on_failure EXIT
 
 previous_job=""
-for variant in baseline simclr same-hospital cross-hospital; do
+for variant in baseline simclr same-hospital cross-hospital hospital-diverse; do
     submit_args=(
         --parsable
         --job-name="cs-${variant}"

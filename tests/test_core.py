@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import random
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import ClassVar
 
@@ -11,6 +12,7 @@ import pytest
 import torch
 from torch.utils.data import Dataset
 
+import context_swap.data as context_data
 from context_swap.aggregate import aggregate_results
 from context_swap.cli import main as cli_main
 from context_swap.config import ExperimentConfig
@@ -26,8 +28,8 @@ from context_swap.data import (
 )
 from context_swap.losses import nt_xent_loss
 from context_swap.metrics import binary_classification_metrics
-from context_swap.models import ResNet18
-from context_swap.train import run_experiment
+from context_swap.models import BinaryClassifier, ResNet18
+from context_swap.train import _hospital_probe_split, run_experiment
 
 
 class FakeWildsSubset(Dataset):
@@ -86,6 +88,57 @@ def test_donor_sampler_reports_unavailable_donor() -> None:
 
     with pytest.raises(ValueError, match="No eligible training donor"):
         sampler.sample(0, 0, "same-hospital")
+
+
+def test_donor_sampler_selects_distinct_non_source_hospitals() -> None:
+    sampler = DonorSampler([0, 0, 3, 3, 4, 4])
+
+    donors = sampler.sample_distinct_hospital_donors(0, 0)
+    donor_hospitals = [sampler.hospital_ids[index] for index in donors]
+
+    assert len(set(donor_hospitals)) == 2
+    assert 0 not in donor_hospitals
+    assert set(donor_hospitals) == {3, 4}
+
+
+def test_cross_hospital_donor_sampling_balances_hospitals() -> None:
+    sampler = DonorSampler([0] * 2 + [3] * 20 + [4] * 200)
+    random_state = random.getstate()
+    random.seed(17)
+    try:
+        counts = Counter(
+            sampler.hospital_ids[sampler.sample(0, 0, "cross-hospital")]
+            for _ in range(2000)
+        )
+    finally:
+        random.setstate(random_state)
+
+    assert 900 < counts[3] < 1100
+    assert 900 < counts[4] < 1100
+
+
+def test_donor_sampler_requires_two_distinct_non_source_hospitals() -> None:
+    sampler = DonorSampler([0, 0, 3, 3])
+
+    with pytest.raises(ValueError, match="needs 2 donor hospitals"):
+        sampler.sample_distinct_hospital_donors(0, 0)
+
+
+def test_hospital_diverse_pair_keeps_center_and_changes_both_contexts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = HospitalImageDataset(FakeWildsSubset([0, 0, 3, 3, 4, 4], [0, 1, 0, 1, 0, 1]))
+    monkeypatch.setattr(context_data, "augment_image", lambda image: image)
+
+    first, second, label, hospital = SimCLRPairDataset(base, "hospital-diverse")[0]
+    start = (96 - 32) // 2
+    center = (slice(None), slice(start, start + 32), slice(start, start + 32))
+
+    assert label == 0
+    assert hospital == 0
+    assert torch.equal(first[center], second[center])
+    assert torch.equal(first[center], base[0][0][center])
+    assert first[0, 0, 0] != second[0, 0, 0]
 
 
 def test_hospital_dataset_reads_wilds_metadata() -> None:
@@ -152,16 +205,27 @@ def test_prepare_data_only_does_not_start_training(
 
 
 def test_aggregate_results_combines_all_variants(tmp_path: Path) -> None:
-    for variant in ("baseline", "simclr", "same-hospital", "cross-hospital"):
+    for variant in (
+        "baseline",
+        "simclr",
+        "same-hospital",
+        "cross-hospital",
+        "hospital-diverse",
+    ):
         variant_dir = tmp_path / variant
         variant_dir.mkdir()
+        experiments = {variant: {"validation": {"auroc": 0.8}}}
+        if variant == "simclr":
+            experiments["simclr-hospital-projected"] = {
+                "validation": {"auroc": 0.82}
+            }
         (variant_dir / "results.json").write_text(
             json.dumps(
                 {
                     "dataset": "Camelyon17-WILDS",
                     "seed": 42,
                     "configuration": {"variants": [variant]},
-                    "experiments": {variant: {"validation": {"auroc": 0.8}}},
+                    "experiments": experiments,
                 }
             )
         )
@@ -172,10 +236,35 @@ def test_aggregate_results_combines_all_variants(tmp_path: Path) -> None:
     assert set(combined["experiments"]) == {
         "baseline",
         "simclr",
+        "simclr-hospital-projected",
         "same-hospital",
         "cross-hospital",
+        "hospital-diverse",
     }
     assert combined["seed"] == 42
+    assert combined["complete"] is True
+
+
+def test_aggregate_results_marks_incomplete_slurm_chains(tmp_path: Path) -> None:
+    for variant in ("baseline", "simclr", "same-hospital", "cross-hospital"):
+        variant_dir = tmp_path / variant
+        variant_dir.mkdir()
+        (variant_dir / "results.json").write_text(
+            json.dumps(
+                {
+                    "dataset": "Camelyon17-WILDS",
+                    "seed": 42,
+                    "configuration": {"variants": [variant]},
+                    "experiments": {variant: {}},
+                }
+            )
+        )
+
+    output_path = aggregate_results(tmp_path)
+    combined = json.loads(output_path.read_text())
+
+    assert combined["complete"] is False
+    assert combined["missing_variants"] == ["hospital-diverse"]
 
 
 def test_nt_xent_is_finite_and_differentiable() -> None:
@@ -203,6 +292,17 @@ def test_binary_metrics_return_auroc_and_auprc() -> None:
     assert metrics["count"] == 4
 
 
+def test_hospital_probe_split_is_disjoint_and_stratified() -> None:
+    hospital_ids = [0] * 10 + [3] * 10 + [4] * 10
+
+    train_indices, test_indices = _hospital_probe_split(hospital_ids, seed=7)
+
+    assert set(train_indices).isdisjoint(test_indices)
+    assert set(train_indices) | set(test_indices) == set(range(len(hospital_ids)))
+    assert {hospital_ids[index] for index in train_indices} == {0, 3, 4}
+    assert {hospital_ids[index] for index in test_indices} == {0, 3, 4}
+
+
 def test_binary_metrics_mark_auroc_undefined_for_one_class() -> None:
     metrics = binary_classification_metrics([0, 0], [0.1, 0.2])
 
@@ -217,6 +317,18 @@ def test_resnet18_emits_512_dimensional_features() -> None:
         features = model(torch.rand(2, 3, 32, 32))
 
     assert features.shape == (2, 512)
+
+
+def test_binary_classifier_projection_removes_direction_component() -> None:
+    model = BinaryClassifier(hospital_direction=torch.ones(512)).eval()
+    images = torch.rand(2, 3, 32, 32)
+
+    with torch.inference_mode():
+        features = model.forward_features(images)
+        direction = model.hospital_direction
+
+    assert direction is not None
+    assert torch.allclose(features @ direction, torch.zeros(2), atol=1e-5)
 
 
 def test_baseline_experiment_writes_metrics_and_checkpoints(tmp_path: Path) -> None:
@@ -265,8 +377,21 @@ def test_context_swap_experiment_pretrains_and_saves_checkpoints(tmp_path: Path)
     results = run_experiment(splits, config)
 
     assert results["experiments"]["cross-hospital"]["test"]["auprc"] is not None
+    assert "cross-hospital-hospital-projected" in results["experiments"]
+    assert "cross-hospital-random-projected" in results["experiments"]
+    diagnostics = results["experiments"]["cross-hospital-hospital-projected"][
+        "training_diagnostics"
+    ]
+    assert 0 <= diagnostics["hospital_probe_accuracy_before_projection"] <= 1
+    assert 0 <= diagnostics["hospital_probe_accuracy_after_hospital_projection"] <= 1
+    assert 0 < diagnostics["applied_projection_variance_fraction"] <= 1
+    assert "mean_feature_cosine_distance" in results["experiments"]["cross-hospital"]["test"][
+        "context_sensitivity"
+    ]
     assert (tmp_path / "cross-hospital-simclr.pt").is_file()
     assert (tmp_path / "cross-hospital-classifier.pt").is_file()
+    assert (tmp_path / "cross-hospital-hospital-projected-classifier.pt").is_file()
+    assert (tmp_path / "cross-hospital-random-projected-classifier.pt").is_file()
 
 
 def test_sensitivity_dataset_uses_only_training_donors() -> None:
@@ -280,6 +405,18 @@ def test_sensitivity_dataset_uses_only_training_donors() -> None:
     assert dataset.donor_indices[0][0] in (0, 1)
     assert dataset.donor_indices[0][1] in (0, 1)
     assert len(set(dataset.donor_indices[0])) == 2
+
+
+def test_sensitivity_dataset_balances_donors_across_hospitals() -> None:
+    source = HospitalImageDataset(FakeWildsSubset([1], [1]))
+    train = HospitalImageDataset(
+        FakeWildsSubset([0] * 2 + [3] * 4 + [4] * 6, [index % 2 for index in range(12)])
+    )
+    dataset = SensitivityDataset(source, train, sample_count=1, contexts_per_center=5, seed=3)
+
+    donor_hospitals = [train.hospital_ids[index] for index in dataset.donor_indices[0]]
+
+    assert sorted(Counter(donor_hospitals).values()) == [1, 2, 2]
 
 
 def test_sensitivity_dataset_samples_centers_reproducibly() -> None:

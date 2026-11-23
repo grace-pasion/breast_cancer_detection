@@ -9,15 +9,18 @@ from context_swap.config import VARIANTS
 
 
 def aggregate_results(run_dir: Path) -> Path:
-    """Combine the per-variant Slurm outputs into one comparison file."""
+    """Combine available per-family Slurm outputs into one comparison file."""
     experiments: dict[str, Any] = {}
     configurations: dict[str, Any] = {}
     seed: int | None = None
+    completed_variants: list[str] = []
+    missing_variants: list[str] = []
 
     for variant in VARIANTS:
         result_path = run_dir / variant / "results.json"
         if not result_path.is_file():
-            raise FileNotFoundError(f"Missing completed variant results: {result_path}")
+            missing_variants.append(variant)
+            continue
         result = json.loads(result_path.read_text())
         if result.get("dataset") != "Camelyon17-WILDS":
             raise ValueError(f"Unexpected dataset name in {result_path}.")
@@ -25,10 +28,20 @@ def aggregate_results(run_dir: Path) -> Path:
             seed = result["seed"]
         elif result["seed"] != seed:
             raise ValueError("Variant results have different random seeds.")
-        if variant not in result.get("experiments", {}):
-            raise ValueError(f"Variant {variant!r} is missing from {result_path}.")
-        experiments[variant] = result["experiments"][variant]
+        family_experiments = result.get("experiments", {})
+        if not family_experiments:
+            raise ValueError(f"No experiment results found in {result_path}.")
+        if variant not in family_experiments:
+            raise ValueError(f"Base experiment {variant!r} is missing from {result_path}.")
+        for experiment_name, experiment_result in family_experiments.items():
+            if experiment_name in experiments:
+                raise ValueError(f"Duplicate experiment result {experiment_name!r}.")
+            experiments[experiment_name] = experiment_result
         configurations[variant] = result["configuration"]
+        completed_variants.append(variant)
+
+    if not completed_variants:
+        raise ValueError(f"No completed experiment results found in {run_dir}.")
 
     output_path = run_dir / "results.json"
     temporary_path = run_dir / "results.json.tmp"
@@ -37,6 +50,9 @@ def aggregate_results(run_dir: Path) -> Path:
             {
                 "dataset": "Camelyon17-WILDS",
                 "seed": seed,
+                "complete": not missing_variants,
+                "completed_variants": completed_variants,
+                "missing_variants": missing_variants,
                 "experiments": experiments,
                 "configuration_by_variant": configurations,
             },

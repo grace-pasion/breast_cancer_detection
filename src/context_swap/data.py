@@ -11,6 +11,7 @@ from PIL import Image
 from torch.utils.data import Dataset
 
 SwapMode = Literal["same-hospital", "cross-hospital", "any"]
+PairMode = SwapMode | Literal["hospital-diverse"]
 IMAGE_SIZE = 96
 CENTER_SIZE = 32
 
@@ -159,22 +160,18 @@ class DonorSampler:
                 position += 1
             return candidates[position]
         elif mode == "cross-hospital":
-            candidates = [
-                indices
-                for hospital_id, indices in self.by_hospital.items()
+            eligible_hospitals = sorted(
+                hospital_id
+                for hospital_id in self.by_hospital
                 if hospital_id != source_hospital
-            ]
-            candidate_count = sum(len(indices) for indices in candidates)
-            if candidate_count == 0:
+            )
+            if not eligible_hospitals:
                 raise ValueError(
                     f"No eligible training donor for sample {source_index} "
                     f"from hospital {source_hospital} in mode {mode!r}."
                 )
-            position = random.randrange(candidate_count)
-            for indices in candidates:
-                if position < len(indices):
-                    return indices[position]
-                position -= len(indices)
+            donor_hospital = random.choice(eligible_hospitals)
+            return random.choice(self.by_hospital[donor_hospital])
         elif mode == "any":
             if len(self.hospital_ids) < 2:
                 raise ValueError(
@@ -187,6 +184,37 @@ class DonorSampler:
             raise ValueError(f"Unknown context-swap mode: {mode}")
 
         raise RuntimeError("Failed to select an eligible training donor.")
+
+    def sample_distinct_hospital_donors(
+        self,
+        source_index: int,
+        source_hospital: int,
+        count: int = 2,
+    ) -> list[int]:
+        if not 0 <= source_index < len(self.hospital_ids):
+            raise ValueError(f"Source index {source_index} is outside the training split.")
+        if self.hospital_ids[source_index] != source_hospital:
+            raise ValueError(
+                f"Source index {source_index} belongs to hospital "
+                f"{self.hospital_ids[source_index]}, not {source_hospital}."
+            )
+        if count < 2:
+            raise ValueError("Hospital-diverse pairs require at least two distinct donors.")
+        eligible_hospitals = sorted(
+            hospital_id
+            for hospital_id in self.by_hospital
+            if hospital_id != source_hospital
+        )
+        if len(eligible_hospitals) < count:
+            raise ValueError(
+                f"Hospital-diverse sampling needs {count} donor hospitals distinct from "
+                f"source hospital {source_hospital}, found {len(eligible_hospitals)}."
+            )
+        selected_hospitals = random.sample(eligible_hospitals, count)
+        return [
+            random.choice(self.by_hospital[hospital_id])
+            for hospital_id in selected_hospitals
+        ]
 
 
 def augment_image(image: torch.Tensor) -> torch.Tensor:
@@ -229,7 +257,7 @@ class SimCLRPairDataset(Dataset[tuple[torch.Tensor, torch.Tensor, int, int]]):
     def __init__(
         self,
         base: HospitalImageDataset,
-        swap_mode: SwapMode | None,
+        swap_mode: PairMode | None,
     ) -> None:
         self.base = base
         self.swap_mode = swap_mode
@@ -240,14 +268,22 @@ class SimCLRPairDataset(Dataset[tuple[torch.Tensor, torch.Tensor, int, int]]):
 
     def __getitem__(self, index: int) -> tuple[torch.Tensor, torch.Tensor, int, int]:
         image, label, hospital_id = self.base[index]
-        if self.swap_mode is None:
+        if self.swap_mode == "hospital-diverse":
+            assert self.donors is not None
+            donor_indices = self.donors.sample_distinct_hospital_donors(index, hospital_id)
+            donor_images = [self.base[donor_index][0] for donor_index in donor_indices]
+            first_image = swap_context(image, donor_images[0])
+            second_image = swap_context(image, donor_images[1])
+        elif self.swap_mode is None:
+            first_image = image
             second_image = image
         else:
             assert self.donors is not None
             donor_index = self.donors.sample(index, hospital_id, self.swap_mode)
             donor_image, _, _ = self.base[donor_index]
+            first_image = image
             second_image = swap_context(image, donor_image)
-        return augment_image(image), augment_image(second_image), label, hospital_id
+        return augment_image(first_image), augment_image(second_image), label, hospital_id
 
 
 class SensitivityDataset(Dataset[torch.Tensor]):
@@ -271,10 +307,26 @@ class SensitivityDataset(Dataset[torch.Tensor]):
                 f"Requested {contexts_per_center} contexts but only "
                 f"{len(train_donors)} training donors are available."
             )
-        self.donor_indices = [
-            rng.sample(range(len(train_donors)), contexts_per_center)
-            for _ in self.indices
-        ]
+        donors_by_hospital: dict[int, list[int]] = defaultdict(list)
+        for donor_index, hospital_id in enumerate(train_donors.hospital_ids):
+            donors_by_hospital[hospital_id].append(donor_index)
+        hospital_ids = sorted(donors_by_hospital)
+        base_count, remainder = divmod(contexts_per_center, len(hospital_ids))
+        self.donor_indices = []
+        for _ in self.indices:
+            extra_hospitals = set(rng.sample(hospital_ids, remainder))
+            selected_donors: list[int] = []
+            for hospital_id in hospital_ids:
+                donor_count = base_count + (hospital_id in extra_hospitals)
+                candidates = donors_by_hospital[hospital_id]
+                if donor_count > len(candidates):
+                    raise ValueError(
+                        f"Requested {donor_count} contexts from hospital {hospital_id}, "
+                        f"but only {len(candidates)} training donors are available."
+                    )
+                selected_donors.extend(rng.sample(candidates, donor_count))
+            rng.shuffle(selected_donors)
+            self.donor_indices.append(selected_donors)
 
     def __len__(self) -> int:
         return len(self.indices)

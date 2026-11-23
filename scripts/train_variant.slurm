@@ -2,11 +2,12 @@
 #SBATCH --job-name=context-swap
 #SBATCH --output=/home/gpasion0/nobackup/archive/context-swap/logs/context-swap-%j.out
 #SBATCH --error=/home/gpasion0/nobackup/archive/context-swap/logs/context-swap-%j.err
-#SBATCH --time=08:00:00
+#SBATCH --time=3-00:00:00
 #SBATCH --mem=96G
 #SBATCH --cpus-per-task=8
-#SBATCH --gres=gpu:h200:1
-#SBATCH --partition=m13h
+#SBATCH --gres=gpu:l40s:1
+#SBATCH --partition=m13l
+#SBATCH --qos=gpu
 
 set -euo pipefail
 
@@ -21,7 +22,7 @@ if [[ ! "${RUN_NAME}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
     exit 2
 fi
 case "${VARIANT}" in
-    baseline|simclr|same-hospital|cross-hospital) ;;
+    baseline|simclr|same-hospital|cross-hospital|hospital-diverse) ;;
     *)
         echo "Unsupported variant: ${VARIANT}" >&2
         exit 2
@@ -95,7 +96,7 @@ python -m context_swap \
     --device cuda \
     --no-download
 
-if [[ "${VARIANT}" == "cross-hospital" ]]; then
+if [[ "${VARIANT}" == "hospital-diverse" ]]; then
     python -m context_swap.aggregate --run-dir "${RUN_DIR}"
 fi
 

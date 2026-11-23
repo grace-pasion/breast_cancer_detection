@@ -1,0 +1,242 @@
+# Project direction: spatial and representational hospital invariance
+
+## Paper headline
+
+**Do Spatial Context Swaps and Hospital-Direction Suppression Improve
+Out-of-Hospital Breast Cancer Detection?**
+
+The study asks whether reducing hospital-specific context in images and
+hospital information in learned representations improves Camelyon17 detection
+at hospitals not seen during training. Its central question is whether spatial
+context swapping and representation-level hospital-direction suppression
+remove overlapping signals, or provide complementary benefits. This is a
+hypothesis to test, not an established result.
+
+## Experiments already in the project
+
+The current implementation uses ResNet-18 on 96 × 96 Camelyon17-WILDS patches.
+Its four planned variants are:
+
+1. **Baseline:** supervised ResNet-18 trained from scratch.
+2. **SimCLR:** ordinary SimCLR pretraining, then supervised tumor
+   classification.
+3. **Same-hospital context swap:** SimCLR positives keep the center 32 × 32
+   pixels and replace the surrounding ring using a donor from the same
+   training hospital.
+4. **Cross-hospital context swap:** the same construction, using a donor from
+   a different training hospital.
+
+The official split is retained: hospitals 0, 3, and 4 for training, hospital 1
+for out-of-distribution validation, and hospital 2 for test. Context donors
+come only from training. Cross-hospital donor hospitals are sampled uniformly;
+context-sensitivity donors are balanced across training hospitals. The
+`id_val` split is unused. Current reporting
+includes AUROC, AUPRC, and mean absolute prediction change across training-donor
+contexts. See the [README](./README.md) for run details and implementation
+constraints.
+
+## Proposed additions
+
+### Primary extension: test whether the two interventions interact
+
+Compare ordinary SimCLR, the existing cross-hospital context swap, and the
+new hospital-diverse positive views. For each pretraining family, compare
+frozen-encoder linear heads using no projection, hospital-direction
+projection, and random-direction projection. The existing end-to-end
+fine-tuned classifier remains as a reference. This separates the projection
+effect from encoder fine-tuning and tests whether spatial and representation
+interventions are complementary or redundant.
+
+Estimate the hospital direction from the leading between-hospital centroid
+variation in training features only. The random-direction projection is a
+control for arbitrary feature removal. Do not estimate or tune either
+projection using validation/test data.
+
+The implementation samples up to 512 training features per hospital, uses a
+stratified 80/20 split, estimates the direction from the probe-training
+centroids, and evaluates a logistic-regression hospital probe on the held-out
+training features. The no-projection and projection cells use frozen encoders
+with trained linear tumor heads; the existing end-to-end fine-tuned
+classifiers remain reference results rather than cells in this
+frozen-encoder factorial. Record the fraction of training-feature variance
+removed by each projection so the random-direction control can be interpreted
+alongside the hospital-direction projection.
+
+### Mechanism analysis: connect image context to representation shifts
+
+For the same held-out image center, create several views with different
+training-donor rings. Measure (a) the change in tumor probability and (b) the
+distance or direction of the corresponding feature-representation changes.
+Separately, fit a hospital probe on representations from training hospitals
+only. Test whether context-swap pretraining reduces both hospital-probe
+accuracy and representation changes caused by swapping the ring.
+
+As a focused analysis, compare the feature displacement caused by changing a
+ring with the hospital-discriminative direction estimated from training data.
+If those directions align, it supports a link between spatial context
+sensitivity and hospital information in the representation; it does not by
+itself prove causality. Report the method for estimating this alignment and
+include a random-direction baseline.
+
+### Secondary extension: graded context swaps
+
+The current method replaces the full outer ring. Add a small dose-response
+pilot that varies the proportion or blend strength of the replaced ring while
+keeping the center fixed. Measure OOD performance, prediction sensitivity, and
+hospital-probe accuracy at each level. This can reveal whether more
+context-invariance helps consistently, plateaus, or damages useful signal.
+Keep donor sampling restricted to the training split.
+
+### Supporting diagnostic: center versus context
+
+Compare model predictions on center-only and context-only views to understand
+which region carries tumor-predictive and hospital-predictive information.
+Treat this as a cue-reliance diagnostic, not a primary performance result:
+masking can create artificial boundaries. Use a fixed procedure across model
+variants and do not use this diagnostic to select or relabel test examples.
+
+### Additional hospital-focused SimCLR augmentations
+
+These are more directly tied to the cross-hospital question than generic stain
+or scale augmentation. Add them as separate conditions after the primary
+context-swap / direction-suppression comparison; do not combine them in the
+first run.
+
+- **Hospital-diverse positive views:** construct both SimCLR views around the
+  same center, but use ring donors from two distinct training hospitals, both
+  different from the source hospital. Compare with the existing
+  original-plus-cross-hospital-swap condition and a same-hospital donor
+  control. This tests whether explicitly disagreeing hospital contexts in a
+  positive pair improves center-relevant invariance. The implementation
+  requires at least two eligible donor hospitals besides the source hospital.
+- **Morphology-matched cross-hospital donors:** choose a ring donor from a
+  different training hospital with similar coarse tissue structure or tissue
+  coverage to the source ring. Use a pre-specified, label-free matching rule
+  and compare against random cross-hospital donors. This aims to change
+  hospital context while reducing the confound of a large tissue-structure
+  mismatch.
+- **Multi-hospital ring mosaics (exploratory):** compose a ring from sectors
+  donated by multiple training hospitals. Compare with a same-hospital mosaic
+  and inspect for seam artifacts. Because mosaics may look unrealistic, treat
+  this as a secondary stress test rather than a core method unless the
+  artifact checks are convincing.
+
+All donor selection and augmentation must use training data only and preserve
+the center and its label. These are hypotheses, not claims that the individual
+augmentations are unprecedented. Prioritize hospital-diverse views first;
+they are the most direct and easiest to compare with the current
+cross-hospital condition.
+
+### 2. RePe-style hospital-direction suppression
+
+Treat “RePe” as a representation-engineering-inspired intervention and state
+the exact procedure in the paper. Freeze each trained encoder, extract
+representations from **training hospitals only**, and derive a
+hospital-discriminative direction as the leading direction of
+between-hospital centroid variation using hospital IDs 0, 3, and 4. Project
+that component out before fitting a frozen-encoder tumor head. Compare with an
+unprojected frozen-encoder head and a random-direction projection, and report
+tumor performance and hospital-probe accuracy before and after projection.
+
+Do not use validation/test features or labels to estimate the direction or tune
+the projection. Treat the choice of direction estimator and projection
+strength as a pre-registered design decision; if it is tuned, use training
+data only. Call it “RePe-style” unless the procedure matches a cited RePe
+method precisely.
+
+### 3. Two class-method candidates
+
+- **GroupDRO:** optimize worst-group training loss over the three training
+  hospitals; compare with ordinary ERM. This directly tests robustness to
+  hospital groups.
+- **CORAL-style alignment:** align feature statistics across training
+  hospitals, then use the same tumor-classification protocol.
+
+Confirm that both methods are in the course material before implementation.
+If not, substitute a method explicitly covered in class (for example, Model
+Soup) and explain why it tests the same research question. These methods use
+training hospital IDs only.
+
+### 4. Dataset review
+
+Manually inspect a small, preselected set of training-split examples and
+context-swap outputs to catch implementation artifacts (for example, seams,
+implausible stain shifts, or donor/center mismatches). Record the selection
+rule and observations; do not cherry-pick evaluation examples or use manual
+inspection to change test labels.
+
+## Comparison protocol
+
+For an interpretable study, keep the official splits, ResNet-18 backbone,
+classifier head, optimizer, training budget, preprocessing, and evaluation
+metrics fixed across methods wherever method requirements allow. Use the same
+seed set and report variability across seeds. Select hyperparameters using
+training data and the held-out validation hospital only; evaluate the test
+hospital once for final reporting.
+
+Report, at minimum:
+
+- AUROC and AUPRC on the OOD validation and test hospitals.
+- Per-hospital results where applicable, plus worst-hospital performance.
+- The existing context-sensitivity metric, with its sampling procedure held
+  fixed across methods.
+- For direction suppression, hospital-probe accuracy before and after
+  projection.
+- For the mechanism analysis, feature displacement under ring changes and its
+  alignment with the training-derived hospital direction; include the
+  random-direction control.
+- Training budget, seeds, and any deviations from the shared protocol.
+
+Avoid interpreting a lower hospital-probe score alone as success: suppression
+is useful only if it reduces hospital information while preserving or improving
+tumor prediction on held-out hospitals.
+
+There is only one held-out test hospital in this setup. Describe results as
+evidence on the specified held-out hospitals, not as proof of generalization to
+hospitals broadly. Use validation for decisions and reserve the test hospital
+for final evaluation.
+
+## Work plan for the five-hour goal
+
+The current [time log](./time_log.csv) records three hours. To reach five
+logged hours, budget **two additional hours**:
+
+1. **1 hour — prior-work check:** find and read the closest work on
+   Camelyon17/WILDS, hospital generalization, stain augmentation, context
+   robustness, representation-direction removal, and combinations of
+   spatial/feature-level invariance. Record what is already known and refine
+   the novelty claim.
+2. **1 hour — method specification and pilot checks:** finalize the
+   factorial comparison, direction estimator, random-direction control, and
+   shared protocol; then sanity-check ring swaps and feature extraction on
+   training data.
+
+This two-hour plan is for research work, not a promise that full model training
+will finish within the five-hour total. Full-scale training and subsequent
+analysis should be logged separately if required.
+
+## Novelty and scope
+
+“Something nobody has ever done before” cannot be established from ideation
+alone. Novelty requires a targeted literature search, comparison to the closest
+published methods, and a precise statement of what differs. The contribution
+to investigate is the **mechanistic and factorial comparison of spatial
+context swapping with hospital-direction suppression**, including whether
+their representation-level effects overlap. Do not claim that either
+component, or their combination, is unprecedented until the literature check
+supports that claim.
+
+## Starting references
+
+- T. Chen et al. “A Simple Framework for Contrastive Learning of Visual
+  Representations.” ICML, 2020 (SimCLR).
+- P. W. Koh et al. “WILDS: A Benchmark of in-the-Wild Distribution Shifts.”
+  ICML, 2021 (benchmark and Camelyon17-WILDS).
+- S. Sagawa et al. “Distributionally Robust Neural Networks for Group Shifts:
+  On the Importance of Regularization for Worst-Case Generalization.” ICLR,
+  2020 (GroupDRO).
+- B. Sun and K. Saenko. “Deep CORAL: Correlation Alignment for Deep Domain
+  Adaptation.” ECCV Workshops, 2016 (CORAL).
+- C. Zou et al. “Representation Engineering: A Top-Down Approach to AI
+  Transparency.” 2023 (representation-engineering framing; verify the exact
+  method intended by the course’s “RePe” before citing it as the method).

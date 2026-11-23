@@ -12,7 +12,7 @@ diagnostic tool**.
 
 ## Experiments
 
-The default run trains all four proposed variants:
+The default run trains five pretraining families:
 
 1. **`baseline`** — ResNet-18 trained from scratch with tumor labels.
 2. **`simclr`** — ordinary SimCLR pretraining, then supervised tumor training.
@@ -20,6 +20,14 @@ The default run trains all four proposed variants:
    ring comes from a different image in the same training hospital.
 4. **`cross-hospital`** — SimCLR positives pair an image with one whose outer
    ring comes from a different training hospital.
+5. **`hospital-diverse`** — both positive views preserve the same center, but
+   use rings from two distinct training hospitals, neither the source hospital.
+
+For `simclr`, `cross-hospital`, and `hospital-diverse`, the run also compares
+frozen-encoder tumor heads with no projection, a training-derived
+hospital-direction projection, and a random-direction projection. The standard
+fine-tuned classifier is retained as a reference. Direction estimation and
+hospital probes use training features only.
 
 Each Camelyon17 image is 96 × 96 pixels. A context swap copies the original
 image's center 32 × 32 pixels exactly and replaces every pixel outside that
@@ -32,9 +40,13 @@ used as supplied: hospitals 0, 3, and 4 for training, hospital 1 for
 validation, and hospital 2 for test. No random image-level split is made.
 The separate WILDS `id_val` split (33,560 patches from the training hospitals)
 is intentionally unused; validation is the held-out-hospital `val` split.
-Labels are used only during classifier training. SimCLR pretraining uses image
-pairs, not tumor labels. Results report AUROC and average precision (AUPRC) on
-validation and test, plus mean absolute prediction change across several
+Tumor labels are used only during classifier training. SimCLR pretraining uses
+image pairs, not tumor labels; hospital IDs are used for training-only donor
+selection and hospital-direction analysis. Cross-hospital donor hospitals are
+sampled uniformly, not in proportion to hospital dataset size. Context-
+sensitivity donors are stratified evenly across training hospitals. Results
+report AUROC and average precision (AUPRC) on validation and test, plus
+prediction changes and representation cosine distances across those
 training-donor contexts for the same held-out center. If a split contains only
 one class, the AUROC is reported as `null` because it is undefined.
 
@@ -110,19 +122,22 @@ already-downloaded dataset without allowing another download, pass
 The output directory contains:
 
 - `results.json` — configuration and validation/test metrics for each completed
-  variant; it is updated after each variant finishes.
+  experiment; it is updated after each pretraining family finishes.
 - `<variant>-simclr.pt` — SimCLR encoder and projection-head checkpoint for
   pretrained variants.
-- `<variant>-classifier.pt` — final classifier checkpoint.
+- `<variant>-classifier.pt` — fine-tuned classifier checkpoint.
+- `<variant>-frozen-classifier.pt` and
+  `<variant>-{hospital,random}-projected-classifier.pt` — frozen-encoder
+  projection-comparison heads for SimCLR families.
 
 ## Slurm training
 
-The Slurm scripts use one H200 on `m13h` per variant, run the four variants in
-an `afterok` chain, use the staged no-backup dataset, and disable network
-access. Each variant writes to its own directory; the final job aggregates
-their metrics into `runs/<run-name>/results.json`.
+The Slurm scripts use one L40S on `m13l` per pretraining family, allow up to
+three days per job, run the five families in an `afterok` chain, use the staged no-backup
+dataset, and disable network access. Each variant writes to its own directory;
+the final job aggregates their metrics into `runs/<run-name>/results.json`.
 
-After CPU data preparation and human approval to submit, queue the four jobs
+After CPU data preparation and human approval to submit, queue the jobs
 with:
 
 ```bash
@@ -153,9 +168,12 @@ context-swap --help
 - The ResNet-18 encoder is initialized from scratch; no external pretrained
   weights are downloaded.
 - SimCLR uses two independently augmented views for ordinary pretraining. For
-  context-swap pretraining, the second view is formed by replacing the
-  surrounding ring before the same label-preserving flips, rotations, and
-  mild color jitter are applied.
+  context-swap pretraining, donor-ring replacement happens before the same
+  label-preserving flips, rotations, and mild color jitter. Hospital-diverse
+  pairs use two rings from distinct non-source training hospitals.
+- Hospital-direction estimation uses only training images and hospital IDs.
+  Projection variants freeze the pretrained encoder and train a tumor head;
+  the unprojected fine-tuned classifier remains a separate reference.
 - The classifier is trained on the original training images and their
   original tumor labels for every variant.
 - Hospital IDs are read from WILDS metadata. If the expected hospital field or

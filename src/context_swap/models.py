@@ -91,10 +91,30 @@ class SimCLRModel(nn.Module):
 
 
 class BinaryClassifier(nn.Module):
-    def __init__(self, encoder: ResNet18 | None = None) -> None:
+    def __init__(
+        self,
+        encoder: ResNet18 | None = None,
+        hospital_direction: torch.Tensor | None = None,
+    ) -> None:
         super().__init__()
         self.encoder = encoder or ResNet18()
+        if hospital_direction is not None:
+            if hospital_direction.shape != (self.encoder.output_dim,):
+                raise ValueError(
+                    f"Expected a hospital direction with shape ({self.encoder.output_dim},), "
+                    f"got {tuple(hospital_direction.shape)}."
+                )
+            hospital_direction = F.normalize(hospital_direction.detach(), dim=0)
+        self.register_buffer("hospital_direction", hospital_direction)
         self.head = nn.Linear(self.encoder.output_dim, 1)
 
+    def forward_features(self, images: torch.Tensor) -> torch.Tensor:
+        features = self.encoder(images)
+        if self.hospital_direction is not None:
+            features = features - (features @ self.hospital_direction[:, None]) * (
+                self.hospital_direction[None, :]
+            )
+        return features
+
     def forward(self, images: torch.Tensor) -> torch.Tensor:
-        return self.head(self.encoder(images)).squeeze(1)
+        return self.head(self.forward_features(images)).squeeze(1)
