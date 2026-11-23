@@ -9,6 +9,7 @@ VARIANTS = (
     "same-hospital",
     "cross-hospital",
     "hospital-diverse",
+    "morphology-matched",
 )
 
 
@@ -40,5 +41,7 @@ class ExperimentConfig:
                 raise ValueError(f"{name} must be at least one.")
         if self.num_workers < 0 or self.sensitivity_samples < 1:
             raise ValueError("num_workers must be non-negative and sensitivity_samples at least one.")
+        if self.seed < 0:
+            raise ValueError("seed must be non-negative.")
         if self.learning_rate <= 0 or self.temperature <= 0:
             raise ValueError("learning_rate and temperature must be greater than zero.")

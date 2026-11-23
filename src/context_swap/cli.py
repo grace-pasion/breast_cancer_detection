@@ -11,7 +11,7 @@ from context_swap.train import run_experiment
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Compare supervised, context-swap, and hospital-diverse SimCLR models "
+            "Compare supervised, context-swap, hospital-diverse, and morphology-matched SimCLR models "
             "on Camelyon17-WILDS."
         )
     )
@@ -22,7 +22,7 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="+",
         choices=VARIANTS,
         default=list(VARIANTS),
-        help="Pretraining families to run. The default runs all five families.",
+        help="Pretraining families to run. The default runs all six families.",
     )
     parser.add_argument("--pretrain-epochs", type=int, default=50)
     parser.add_argument("--classifier-epochs", type=int, default=20)

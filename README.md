@@ -2,7 +2,7 @@
 
 This project implements the experiments in
 [`CS674_Final_Project_Proposal.pdf`](./CS674_Final_Project_Proposal.pdf). It
-compares a ResNet-18 tumor classifier with three SimCLR-pretrained classifiers
+compares a ResNet-18 tumor classifier with five SimCLR-pretrained classifiers
 on the public Camelyon17-WILDS lymph-node histopathology dataset.
 
 The goal is to test whether keeping an image's labeled center fixed while
@@ -12,7 +12,7 @@ diagnostic tool**.
 
 ## Experiments
 
-The default run trains five pretraining families:
+The default run trains six pretraining families:
 
 1. **`baseline`** — ResNet-18 trained from scratch with tumor labels.
 2. **`simclr`** — ordinary SimCLR pretraining, then supervised tumor training.
@@ -22,8 +22,14 @@ The default run trains five pretraining families:
    ring comes from a different training hospital.
 5. **`hospital-diverse`** — both positive views preserve the same center, but
    use rings from two distinct training hospitals, neither the source hospital.
+6. **`morphology-matched`** — pair the original view with a context-swapped
+   view whose ring donor comes from a different training hospital and has
+   similar coarse 4 × 4 tissue occupancy in its ring. Matching is label-free
+   and uses a seeded, training-only candidate pool; it is a coarse occupancy
+   proxy, not a validated histomorphology representation.
 
-For `simclr`, `cross-hospital`, and `hospital-diverse`, the run also compares
+For `simclr`, `cross-hospital`, `hospital-diverse`, and `morphology-matched`,
+the run also compares
 frozen-encoder tumor heads with no projection, a training-derived
 hospital-direction projection, and a random-direction projection. The standard
 fine-tuned classifier is retained as a reference. Direction estimation and
@@ -123,6 +129,8 @@ The output directory contains:
 
 - `results.json` — configuration and validation/test metrics for each completed
   experiment; it is updated after each pretraining family finishes.
+- `<experiment>-{validation,test}-predictions.npz` — compressed, ordered sample
+  IDs, hospital IDs, labels, and tumor probabilities for paired analysis.
 - `<variant>-simclr.pt` — SimCLR encoder and projection-head checkpoint for
   pretrained variants.
 - `<variant>-classifier.pt` — fine-tuned classifier checkpoint.
@@ -133,19 +141,37 @@ The output directory contains:
 ## Slurm training
 
 The Slurm scripts use one L40S on `m13l` per pretraining family, allow up to
-three days per job, run the five families in an `afterok` chain, use the staged no-backup
+three days per job, run the six families in an `afterok` chain, use the staged no-backup
 dataset, and disable network access. Each variant writes to its own directory;
 the final job aggregates their metrics into `runs/<run-name>/results.json`.
+Each run uses one seed (default `42`); provide a seed as the second argument:
 
 After CPU data preparation and human approval to submit, queue the jobs
 with:
 
 ```bash
-bash scripts/submit_all.sh [run-name]
+bash scripts/submit_all.sh [run-name] [seed]
 ```
 
 This command submits jobs; it is intentionally separate from data preparation.
 Do not run it until the dataset is prepared and the experiment is approved.
+For repeated runs, submit at least two unique seeds with distinct run names.
+After they finish, summarize aligned predictions and paired method differences:
+
+```bash
+context-swap-summarize \
+  --run-dirs /path/to/run-seed42 /path/to/run-seed43 \
+  --output-dir /path/to/repeated-run-summary \
+  --bootstrap-replicates 500
+```
+
+The summary checks completion, unique seeds, matching configurations, and
+sample/label/hospital alignment before writing per-seed and mean/std CSVs,
+paired bootstrap confidence intervals, and AUROC SVG plots. Paired contrasts
+are each method against the supervised baseline, plus hospital/random
+projection against its matching frozen-encoder head. Bootstrap intervals
+resample seeds and, within each seed, stratify-resample the same examples for
+both methods.
 
 ## Tests
 
@@ -171,6 +197,12 @@ context-swap --help
   context-swap pretraining, donor-ring replacement happens before the same
   label-preserving flips, rotations, and mild color jitter. Hospital-diverse
   pairs use two rings from distinct non-source training hospitals.
+- Morphology-matched donors are selected from a seeded pool sampled evenly
+  across non-empty training hospitals. A 4 × 4 grid records coarse ring tissue
+  occupancy using a fixed pixel threshold; the nearest eight candidates in a
+  uniformly selected non-source hospital are eligible donors. This simple
+  rule is a pre-specified proxy and must not be described as semantic
+  histology matching.
 - Hospital-direction estimation uses only training images and hospital IDs.
   Projection variants freeze the pretrained encoder and train a tumor head;
   the unprojected fine-tuned classifier remains a separate reference.

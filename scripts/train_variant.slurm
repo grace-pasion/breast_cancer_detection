@@ -16,13 +16,18 @@ EXPERIMENT_ROOT="/home/gpasion0/nobackup/archive/context-swap"
 DATA_ROOT="${EXPERIMENT_ROOT}/data"
 RUN_NAME="${1:?Usage: sbatch train_variant.slurm RUN_NAME VARIANT}"
 VARIANT="${2:?Usage: sbatch train_variant.slurm RUN_NAME VARIANT}"
+SEED="${3:-42}"
 
 if [[ ! "${RUN_NAME}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
     echo "Invalid run name: ${RUN_NAME}" >&2
     exit 2
 fi
+if [[ ! "${SEED}" =~ ^[0-9]+$ ]]; then
+    echo "Seed must be a non-negative integer: ${SEED}" >&2
+    exit 2
+fi
 case "${VARIANT}" in
-    baseline|simclr|same-hospital|cross-hospital|hospital-diverse) ;;
+    baseline|simclr|same-hospital|cross-hospital|hospital-diverse|morphology-matched) ;;
     *)
         echo "Unsupported variant: ${VARIANT}" >&2
         exit 2
@@ -61,6 +66,7 @@ export TOKENIZERS_PARALLELISM=false
 echo "Job ID: ${SLURM_JOB_ID}"
 echo "Variant: ${VARIANT}"
 echo "Run name: ${RUN_NAME}"
+echo "Seed: ${SEED}"
 echo "Python: $(command -v python)"
 python --version
 python -m context_swap \
@@ -94,9 +100,10 @@ python -m context_swap \
     --output-dir "${OUTPUT_DIR}" \
     --variants "${VARIANT}" \
     --device cuda \
+    --seed "${SEED}" \
     --no-download
 
-if [[ "${VARIANT}" == "hospital-diverse" ]]; then
+if [[ "${VARIANT}" == "morphology-matched" ]]; then
     python -m context_swap.aggregate --run-dir "${RUN_DIR}"
 fi
 

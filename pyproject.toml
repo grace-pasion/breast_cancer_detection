@@ -24,6 +24,7 @@ dev = [
 
 [project.scripts]
 context-swap = "context_swap.cli:main"
+context-swap-summarize = "context_swap.summarize:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

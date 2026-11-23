@@ -36,6 +36,21 @@ def aggregate_results(run_dir: Path) -> Path:
         for experiment_name, experiment_result in family_experiments.items():
             if experiment_name in experiments:
                 raise ValueError(f"Duplicate experiment result {experiment_name!r}.")
+            for split_name in ("validation", "test"):
+                split_result = experiment_result.get(split_name, {})
+                prediction_file = split_result.get("predictions_file")
+                if prediction_file is not None:
+                    prediction_path = Path(prediction_file)
+                    if prediction_path.is_absolute() or ".." in prediction_path.parts:
+                        raise ValueError(f"Unsafe prediction path in {result_path}: {prediction_file}")
+                    if not (result_path.parent / prediction_path).is_file():
+                        raise ValueError(
+                            f"Prediction artifact {prediction_file!r} is missing for "
+                            f"{experiment_name!r} in {result_path}."
+                        )
+                    split_result["predictions_file"] = (
+                        Path(variant) / prediction_path
+                    ).as_posix()
             experiments[experiment_name] = experiment_result
         configurations[variant] = result["configuration"]
         completed_variants.append(variant)

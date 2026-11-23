@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import json
 import random
 import sys
@@ -20,6 +21,7 @@ from context_swap.data import (
     CamelyonSplits,
     DonorSampler,
     HospitalImageDataset,
+    MorphologyMatchedDonorSampler,
     SensitivityDataset,
     SimCLRPairDataset,
     image_to_tensor,
@@ -29,6 +31,7 @@ from context_swap.data import (
 from context_swap.losses import nt_xent_loss
 from context_swap.metrics import binary_classification_metrics
 from context_swap.models import BinaryClassifier, ResNet18
+from context_swap.summarize import summarize_runs
 from context_swap.train import _hospital_probe_split, run_experiment
 
 
@@ -141,6 +144,48 @@ def test_hospital_diverse_pair_keeps_center_and_changes_both_contexts(
     assert first[0, 0, 0] != second[0, 0, 0]
 
 
+def test_morphology_matched_pair_uses_a_non_source_hospital_and_preserves_center(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = HospitalImageDataset(FakeWildsSubset([0, 0, 3, 3, 4, 4], [0, 1, 0, 1, 0, 1]))
+    monkeypatch.setattr(context_data, "augment_image", lambda image: image)
+
+    first, second, _, hospital = SimCLRPairDataset(
+        base, "morphology-matched", seed=9
+    )[0]
+    start = (96 - 32) // 2
+    center = (slice(None), slice(start, start + 32), slice(start, start + 32))
+    donor_value = second[0, 0, 0].item()
+
+    assert hospital == 0
+    assert torch.equal(first[center], second[center])
+    assert donor_value in tuple(base[index][0][0, 0, 0].item() for index in range(2, 6))
+    assert donor_value != first[0, 0, 0].item()
+
+
+def test_morphology_sampler_prefers_matching_ring_occupancy() -> None:
+    subset = FakeWildsSubset([0, 0, 3, 3, 4, 4], [0, 1, 0, 1, 0, 1])
+    subset.images = [
+        torch.ones((3, 96, 96)),
+        torch.ones((3, 96, 96)),
+        torch.ones((3, 96, 96)),
+        torch.zeros((3, 96, 96)),
+        torch.ones((3, 96, 96)),
+        torch.zeros((3, 96, 96)),
+    ]
+    base = HospitalImageDataset(subset)
+    sampler = MorphologyMatchedDonorSampler(
+        base,
+        seed=4,
+        pool_per_hospital=2,
+        nearest_candidates=1,
+    )
+
+    donor_index = sampler.sample(0, 0, base[0][0])
+
+    assert donor_index in (2, 4)
+
+
 def test_hospital_dataset_reads_wilds_metadata() -> None:
     dataset = HospitalImageDataset(FakeWildsSubset([0, 3], [0, 1]))
 
@@ -148,6 +193,15 @@ def test_hospital_dataset_reads_wilds_metadata() -> None:
 
     assert label == 1
     assert hospital == 3
+
+
+def test_hospital_dataset_preserves_wilds_global_sample_indices() -> None:
+    subset = FakeWildsSubset([0, 3], [0, 1])
+    subset.indices = np.asarray([17, 29])
+
+    dataset = HospitalImageDataset(subset)
+
+    assert dataset.sample_ids == [17, 29]
 
 
 def test_load_camelyon17_uses_official_wilds_splits(
@@ -211,11 +265,16 @@ def test_aggregate_results_combines_all_variants(tmp_path: Path) -> None:
         "same-hospital",
         "cross-hospital",
         "hospital-diverse",
+        "morphology-matched",
     ):
         variant_dir = tmp_path / variant
         variant_dir.mkdir()
         experiments = {variant: {"validation": {"auroc": 0.8}}}
         if variant == "simclr":
+            (variant_dir / "simclr-validation-predictions.npz").touch()
+            experiments[variant]["validation"]["predictions_file"] = (
+                "simclr-validation-predictions.npz"
+            )
             experiments["simclr-hospital-projected"] = {
                 "validation": {"auroc": 0.82}
             }
@@ -240,13 +299,24 @@ def test_aggregate_results_combines_all_variants(tmp_path: Path) -> None:
         "same-hospital",
         "cross-hospital",
         "hospital-diverse",
+        "morphology-matched",
     }
     assert combined["seed"] == 42
     assert combined["complete"] is True
+    assert (
+        combined["experiments"]["simclr"]["validation"]["predictions_file"]
+        == "simclr/simclr-validation-predictions.npz"
+    )
 
 
 def test_aggregate_results_marks_incomplete_slurm_chains(tmp_path: Path) -> None:
-    for variant in ("baseline", "simclr", "same-hospital", "cross-hospital"):
+    for variant in (
+        "baseline",
+        "simclr",
+        "same-hospital",
+        "cross-hospital",
+        "hospital-diverse",
+    ):
         variant_dir = tmp_path / variant
         variant_dir.mkdir()
         (variant_dir / "results.json").write_text(
@@ -264,7 +334,7 @@ def test_aggregate_results_marks_incomplete_slurm_chains(tmp_path: Path) -> None
     combined = json.loads(output_path.read_text())
 
     assert combined["complete"] is False
-    assert combined["missing_variants"] == ["hospital-diverse"]
+    assert combined["missing_variants"] == ["morphology-matched"]
 
 
 def test_nt_xent_is_finite_and_differentiable() -> None:
@@ -354,6 +424,14 @@ def test_baseline_experiment_writes_metrics_and_checkpoints(tmp_path: Path) -> N
     assert results["experiments"]["baseline"]["test"]["context_sensitivity"]["center_count"] == 1
     assert (tmp_path / "baseline-classifier.pt").is_file()
     assert json.loads((tmp_path / "results.json").read_text())["experiments"]["baseline"]
+    predictions = np.load(
+        tmp_path / "baseline-validation-predictions.npz",
+        allow_pickle=False,
+    )
+    assert predictions["sample_ids"].tolist() == [0, 1]
+    assert predictions["labels"].tolist() == [0, 1]
+    assert predictions["hospital_ids"].tolist() == [1, 1]
+    assert predictions["probabilities"].shape == (2,)
 
 
 def test_context_swap_experiment_pretrains_and_saves_checkpoints(tmp_path: Path) -> None:
@@ -392,6 +470,33 @@ def test_context_swap_experiment_pretrains_and_saves_checkpoints(tmp_path: Path)
     assert (tmp_path / "cross-hospital-classifier.pt").is_file()
     assert (tmp_path / "cross-hospital-hospital-projected-classifier.pt").is_file()
     assert (tmp_path / "cross-hospital-random-projected-classifier.pt").is_file()
+
+
+def test_morphology_matched_experiment_runs_and_saves_predictions(tmp_path: Path) -> None:
+    splits = CamelyonSplits(
+        train=HospitalImageDataset(
+            FakeWildsSubset([0, 0, 3, 3, 4, 4], [0, 1, 0, 1, 0, 1])
+        ),
+        validation=HospitalImageDataset(FakeWildsSubset([1, 1], [0, 1])),
+        test=HospitalImageDataset(FakeWildsSubset([2, 2], [0, 1])),
+    )
+    config = ExperimentConfig(
+        output_dir=tmp_path,
+        variants=("morphology-matched",),
+        pretrain_epochs=1,
+        classifier_epochs=1,
+        batch_size=6,
+        num_workers=0,
+        sensitivity_samples=1,
+        sensitivity_contexts=1,
+        device="cpu",
+    )
+
+    results = run_experiment(splits, config)
+
+    assert "morphology-matched-hospital-projected" in results["experiments"]
+    assert (tmp_path / "morphology-matched-validation-predictions.npz").is_file()
+    assert (tmp_path / "morphology-matched-hospital-projected-test-predictions.npz").is_file()
 
 
 def test_sensitivity_dataset_uses_only_training_donors() -> None:
@@ -439,3 +544,91 @@ def test_simclr_pair_dataset_returns_two_views_and_original_label() -> None:
     assert first.shape == second.shape == (3, 96, 96)
     assert label == 1
     assert hospital == 0
+
+
+def _write_summary_run(run_dir: Path, seed: int) -> None:
+    labels = np.asarray([0, 0, 0, 0, 1, 1, 1, 1], dtype=np.int8)
+    sample_ids = np.arange(8, dtype=np.int64)
+    experiments = {}
+    for experiment_name, probabilities in (
+        ("baseline", [0.1, 0.3, 0.6, 0.7, 0.4, 0.5, 0.8, 0.9]),
+        ("simclr", [0.05, 0.1, 0.2, 0.25, 0.7, 0.8, 0.9, 0.95]),
+    ):
+        experiments[experiment_name] = {}
+        for split_name, hospital_id in (("validation", 1), ("test", 2)):
+            filename = f"{experiment_name}-{split_name}.npz"
+            np.savez_compressed(
+                run_dir / filename,
+                sample_ids=sample_ids,
+                hospital_ids=np.full(8, hospital_id, dtype=np.int64),
+                labels=labels,
+                probabilities=np.asarray(probabilities, dtype=np.float32),
+            )
+            experiments[experiment_name][split_name] = {"predictions_file": filename}
+    (run_dir / "results.json").write_text(
+        json.dumps(
+            {
+                "dataset": "Camelyon17-WILDS",
+                "seed": seed,
+                "complete": True,
+                "configuration_by_variant": {
+                    variant: {
+                        "seed": seed,
+                        "output_dir": f"/runs/{seed}/{variant}",
+                        "classifier_epochs": 1,
+                    }
+                    for variant in ("baseline", "simclr")
+                },
+                "experiments": experiments,
+            }
+        )
+    )
+
+
+def test_summarize_runs_writes_paired_metrics_and_checks_alignment(tmp_path: Path) -> None:
+    first_run = tmp_path / "run-42"
+    second_run = tmp_path / "run-43"
+    first_run.mkdir()
+    second_run.mkdir()
+    _write_summary_run(first_run, 42)
+    _write_summary_run(second_run, 43)
+
+    outputs = summarize_runs(
+        [first_run, second_run],
+        tmp_path / "summary",
+        bootstrap_replicates=20,
+        seed=3,
+    )
+
+    summary_rows = list(csv.DictReader(outputs["summary"].open()))
+    simclr_validation = next(
+        row
+        for row in summary_rows
+        if row["experiment"] == "simclr"
+        and row["split"] == "validation"
+        and row["metric"] == "auroc"
+    )
+    difference_rows = list(csv.DictReader(outputs["paired_differences"].open()))
+    assert float(simclr_validation["mean"]) == 1.0
+    assert any(
+        row["reference"] == "baseline"
+        and row["comparison"] == "simclr"
+        and row["metric"] == "auroc"
+        for row in difference_rows
+    )
+    assert all(path.is_file() for path in outputs.values())
+
+    with np.load(second_run / "simclr-test.npz") as artifact:
+        np.savez_compressed(
+            second_run / "simclr-test.npz",
+            sample_ids=artifact["sample_ids"] + 1,
+            hospital_ids=artifact["hospital_ids"],
+            labels=artifact["labels"],
+            probabilities=artifact["probabilities"],
+        )
+    with pytest.raises(ValueError, match="Unaligned sample_ids"):
+        summarize_runs(
+            [first_run, second_run],
+            tmp_path / "misaligned-summary",
+            bootstrap_replicates=2,
+        )

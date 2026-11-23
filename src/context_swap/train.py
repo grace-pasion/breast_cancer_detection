@@ -73,7 +73,7 @@ def _pretrain_simclr(
     config: ExperimentConfig,
     device: torch.device,
 ) -> None:
-    pairs = SimCLRPairDataset(dataset, swap_mode)
+    pairs = SimCLRPairDataset(dataset, swap_mode, seed=config.seed)
     loader = _loader(
         pairs,
         config.batch_size,
@@ -150,7 +150,7 @@ def _predict(
     dataset: HospitalImageDataset,
     config: ExperimentConfig,
     device: torch.device,
-) -> dict[str, float | int | None]:
+) -> tuple[dict[str, float | int | None], dict[str, np.ndarray]]:
     loader = _loader(
         LabeledViewDataset(dataset, augment=False),
         config.batch_size,
@@ -161,12 +161,23 @@ def _predict(
     )
     model.eval()
     labels: list[int] = []
+    hospital_ids: list[int] = []
     probabilities: list[float] = []
-    for images, batch_labels, _ in loader:
+    for images, batch_labels, batch_hospitals in loader:
         logits = model(images.to(device, non_blocking=True))
         probabilities.extend(torch.sigmoid(logits).cpu().tolist())
         labels.extend(batch_labels.tolist())
-    return binary_classification_metrics(labels, probabilities)
+        hospital_ids.extend(batch_hospitals.tolist())
+    if len(dataset.sample_ids) != len(labels):
+        raise ValueError("Prediction count does not match the stable sample ID count.")
+    metrics = binary_classification_metrics(labels, probabilities)
+    prediction_data = {
+        "sample_ids": np.asarray(dataset.sample_ids, dtype=np.int64),
+        "hospital_ids": np.asarray(hospital_ids, dtype=np.int64),
+        "labels": np.asarray(labels, dtype=np.int8),
+        "probabilities": np.asarray(probabilities, dtype=np.float32),
+    }
+    return metrics, prediction_data
 
 
 @torch.inference_mode()
@@ -232,7 +243,12 @@ def _variant_swap_mode(variant: str) -> PairMode | None:
         return None
     if variant == "simclr":
         return None
-    if variant in ("same-hospital", "cross-hospital", "hospital-diverse"):
+    if variant in (
+        "same-hospital",
+        "cross-hospital",
+        "hospital-diverse",
+        "morphology-matched",
+    ):
         return variant
     raise ValueError(f"Unknown experiment variant: {variant}")
 
@@ -429,7 +445,12 @@ def run_variant(
         }
         projection_modes = (
             ("finetune", "none", "hospital", "random")
-            if variant in ("simclr", "cross-hospital", "hospital-diverse")
+            if variant in (
+                "simclr",
+                "cross-hospital",
+                "hospital-diverse",
+                "morphology-matched",
+            )
             else ("finetune",)
         )
     else:
@@ -501,7 +522,13 @@ def run_variant(
             },
         }
         for split_name, split in (("validation", splits.validation), ("test", splits.test)):
-            result[split_name] = _predict(classifier, split, config, device)
+            split_metrics, prediction_data = _predict(classifier, split, config, device)
+            prediction_path = config.output_dir / f"{experiment_name}-{split_name}-predictions.npz"
+            np.savez_compressed(prediction_path, **prediction_data)
+            result[split_name] = {
+                **split_metrics,
+                "predictions_file": prediction_path.name,
+            }
             result[split_name]["context_sensitivity"] = _context_sensitivity(
                 classifier,
                 split,

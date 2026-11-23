@@ -15,7 +15,7 @@ hypothesis to test, not an established result.
 ## Experiments already in the project
 
 The current implementation uses ResNet-18 on 96 × 96 Camelyon17-WILDS patches.
-Its four planned variants are:
+Its six implemented variants are:
 
 1. **Baseline:** supervised ResNet-18 trained from scratch.
 2. **SimCLR:** ordinary SimCLR pretraining, then supervised tumor
@@ -25,6 +25,21 @@ Its four planned variants are:
    training hospital.
 4. **Cross-hospital context swap:** the same construction, using a donor from
    a different training hospital.
+5. **Hospital-diverse context swap:** both positive views preserve the same
+   center and use rings from two distinct non-source training hospitals.
+6. **Morphology-matched context swap:** pair the original view with a view
+   whose donor ring comes from a different training hospital and matches a
+   coarse 4 × 4 tissue-occupancy descriptor.
+
+The ordinary, cross-hospital, hospital-diverse, and morphology-matched
+pretraining encoders are also compared with fine-tuning and frozen-encoder
+heads using no projection, a training-derived hospital direction, and a
+random direction. Prediction sidecars now retain ordered sample IDs, labels,
+hospital IDs, and probabilities for paired analysis. The multi-run summarizer
+checks run completeness, seed uniqueness, configuration equality, and
+prediction alignment before computing per-seed and mean/std results and
+paired bootstrap intervals. These code paths are implemented; full-scale
+training and multi-seed estimates remain to be run.
 
 The official split is retained: hospitals 0, 3, and 4 for training, hospital 1
 for out-of-distribution validation, and hospital 2 for test. Context donors
@@ -98,9 +113,8 @@ variants and do not use this diagnostic to select or relabel test examples.
 ### Additional hospital-focused SimCLR augmentations
 
 These are more directly tied to the cross-hospital question than generic stain
-or scale augmentation. Add them as separate conditions after the primary
-context-swap / direction-suppression comparison; do not combine them in the
-first run.
+or scale augmentation. Keep them as separate conditions in the comparison;
+do not combine them into one augmentation.
 
 - **Hospital-diverse positive views:** construct both SimCLR views around the
   same center, but use ring donors from two distinct training hospitals, both
@@ -111,10 +125,12 @@ first run.
   requires at least two eligible donor hospitals besides the source hospital.
 - **Morphology-matched cross-hospital donors:** choose a ring donor from a
   different training hospital with similar coarse tissue structure or tissue
-  coverage to the source ring. Use a pre-specified, label-free matching rule
-  and compare against random cross-hospital donors. This aims to change
-  hospital context while reducing the confound of a large tissue-structure
-  mismatch.
+  coverage to the source ring. The implemented pilot uses a 4 × 4 ring
+  occupancy descriptor, a seeded training-only candidate pool, uniform
+  selection of a non-source donor hospital, and the nearest eight candidate
+  rings by Euclidean descriptor distance. This is a label-free, coarse
+  occupancy proxy—not validated histomorphology matching—and should be
+  compared with random cross-hospital donors.
 - **Multi-hospital ring mosaics (exploratory):** compose a ring from sectors
   donated by multiple training hospitals. Compare with a same-hospital mosaic
   and inspect for seam artifacts. Because mosaics may look unrealistic, treat
@@ -122,10 +138,23 @@ first run.
   artifact checks are convincing.
 
 All donor selection and augmentation must use training data only and preserve
-the center and its label. These are hypotheses, not claims that the individual
-augmentations are unprecedented. Prioritize hospital-diverse views first;
-they are the most direct and easiest to compare with the current
-cross-hospital condition.
+the center and its label. The morphology-matched pilot is now implemented as a
+separate family; do not add it retroactively to already-submitted Slurm jobs.
+These are hypotheses, not claims that the individual augmentations are
+unprecedented. Prioritize hospital-diverse views first; they are the most
+direct and easiest to compare with the current cross-hospital condition.
+
+### Repeated-seed analysis
+
+The training scripts accept an explicit non-negative seed and retain the
+default of 42. Each validation/test prediction artifact saves stable WILDS
+sample IDs, labels, hospital IDs, and probabilities in dataset order. The
+multi-run summarizer refuses incomplete runs, duplicate seeds, mismatched
+configurations, or misaligned sample metadata. It emits per-seed metrics,
+mean/std across seeds, and paired bootstrap intervals for comparisons against
+the supervised baseline and for projection-versus-frozen-head contrasts.
+Bootstrap resampling is paired by resampling the same examples for each
+method within each selected seed.
 
 ### 2. RePe-style hospital-direction suppression
 

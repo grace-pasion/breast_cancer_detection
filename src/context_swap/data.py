@@ -8,10 +8,11 @@ from typing import Literal
 import numpy as np
 import torch
 from PIL import Image
+from torch.nn import functional as F
 from torch.utils.data import Dataset
 
 SwapMode = Literal["same-hospital", "cross-hospital", "any"]
-PairMode = SwapMode | Literal["hospital-diverse"]
+PairMode = SwapMode | Literal["hospital-diverse", "morphology-matched"]
 IMAGE_SIZE = 96
 CENTER_SIZE = 32
 
@@ -107,12 +108,34 @@ def _subset_hospital_ids(subset: object) -> list[int]:
     return [int(value) for value in hospital_values.tolist()]
 
 
+def _subset_sample_ids(subset: object) -> list[int]:
+    indices = getattr(subset, "indices", None)
+    if indices is None:
+        return list(range(len(subset)))  # type: ignore[arg-type]
+
+    values = np.asarray(indices)
+    if values.dtype == np.bool_:
+        parent = getattr(subset, "dataset", None)
+        if parent is None or values.size != len(parent):
+            raise ValueError("Boolean subset indices must match the parent dataset length.")
+        sample_ids = np.flatnonzero(values).tolist()
+    else:
+        sample_ids = values.reshape(-1).tolist()
+    if len(sample_ids) != len(subset):  # type: ignore[arg-type]
+        raise ValueError("Sample index length does not match the WILDS subset length.")
+    normalized = [int(value) for value in sample_ids]
+    if len(set(normalized)) != len(normalized):
+        raise ValueError("WILDS subset sample indices must be unique.")
+    return normalized
+
+
 class HospitalImageDataset(Dataset[tuple[torch.Tensor, int, int]]):
     """A WILDS split that exposes each image, label, and hospital ID."""
 
     def __init__(self, subset: Dataset) -> None:
         self.subset = subset
         self.hospital_ids = _subset_hospital_ids(subset)
+        self.sample_ids = _subset_sample_ids(subset)
 
     def __len__(self) -> int:
         return len(self.subset)
@@ -217,6 +240,88 @@ class DonorSampler:
         ]
 
 
+def _ring_tissue_descriptor(image: torch.Tensor) -> torch.Tensor:
+    if image.shape != (3, IMAGE_SIZE, IMAGE_SIZE):
+        raise ValueError(f"Expected a 3x{IMAGE_SIZE}x{IMAGE_SIZE} image.")
+    tissue_mask = (image.amin(dim=0) < 0.9).to(torch.float32)
+    start = (IMAGE_SIZE - CENTER_SIZE) // 2
+    tissue_mask[start : start + CENTER_SIZE, start : start + CENTER_SIZE] = 0
+    return F.adaptive_avg_pool2d(tissue_mask[None, None], (4, 4)).reshape(-1)
+
+
+class MorphologyMatchedDonorSampler:
+    """Choose a cross-hospital donor with similar coarse ring tissue occupancy."""
+
+    def __init__(
+        self,
+        base: HospitalImageDataset,
+        seed: int,
+        pool_per_hospital: int = 256,
+        nearest_candidates: int = 8,
+    ) -> None:
+        if pool_per_hospital < 1 or nearest_candidates < 1:
+            raise ValueError("Morphology candidate-pool and nearest-candidate sizes must be positive.")
+        grouped: dict[int, list[int]] = defaultdict(list)
+        for index, hospital_id in enumerate(base.hospital_ids):
+            grouped[hospital_id].append(index)
+        if len(grouped) < 2:
+            raise ValueError("Morphology-matched sampling requires at least two training hospitals.")
+
+        sample_count = min(pool_per_hospital, min(map(len, grouped.values())))
+        if sample_count < 1:
+            raise ValueError("Morphology-matched sampling requires non-empty hospital groups.")
+        rng = random.Random(seed)
+        self.hospital_ids = base.hospital_ids
+        self.nearest_candidates = nearest_candidates
+        self.candidate_indices_by_hospital: dict[int, list[int]] = {}
+        self.descriptors_by_hospital: dict[int, torch.Tensor] = {}
+        for hospital_id in sorted(grouped):
+            candidates = grouped[hospital_id]
+            selected = (
+                rng.sample(candidates, sample_count)
+                if len(candidates) > sample_count
+                else candidates.copy()
+            )
+            descriptors = [
+                _ring_tissue_descriptor(base[index][0])
+                for index in selected
+            ]
+            self.candidate_indices_by_hospital[hospital_id] = selected
+            self.descriptors_by_hospital[hospital_id] = torch.stack(descriptors)
+
+    def sample(self, source_index: int, source_hospital: int, source_image: torch.Tensor) -> int:
+        if not 0 <= source_index < len(self.hospital_ids):
+            raise ValueError(f"Source index {source_index} is outside the training split.")
+        if self.hospital_ids[source_index] != source_hospital:
+            raise ValueError(
+                f"Source index {source_index} belongs to hospital "
+                f"{self.hospital_ids[source_index]}, not {source_hospital}."
+            )
+        eligible_hospitals = sorted(
+            hospital_id
+            for hospital_id in self.candidate_indices_by_hospital
+            if hospital_id != source_hospital
+        )
+        if not eligible_hospitals:
+            raise ValueError(
+                f"No eligible cross-hospital morphology donor for source hospital {source_hospital}."
+            )
+        donor_hospital = random.choice(eligible_hospitals)
+        source_descriptor = _ring_tissue_descriptor(source_image)
+        descriptors = self.descriptors_by_hospital[donor_hospital]
+        distances = torch.linalg.vector_norm(descriptors - source_descriptor, dim=1)
+        ranked = sorted(
+            range(len(distances)),
+            key=lambda index: (
+                float(distances[index]),
+                self.candidate_indices_by_hospital[donor_hospital][index],
+            ),
+        )
+        nearest = ranked[: min(self.nearest_candidates, len(ranked))]
+        candidate_indices = self.candidate_indices_by_hospital[donor_hospital]
+        return candidate_indices[random.choice(nearest)]
+
+
 def augment_image(image: torch.Tensor) -> torch.Tensor:
     """Apply label-preserving flips, right-angle rotations, and mild color jitter."""
     if random.random() < 0.5:
@@ -258,10 +363,25 @@ class SimCLRPairDataset(Dataset[tuple[torch.Tensor, torch.Tensor, int, int]]):
         self,
         base: HospitalImageDataset,
         swap_mode: PairMode | None,
+        seed: int = 42,
+        morphology_neighbors: int = 8,
     ) -> None:
         self.base = base
         self.swap_mode = swap_mode
-        self.donors = DonorSampler(base.hospital_ids) if swap_mode is not None else None
+        self.donors = (
+            DonorSampler(base.hospital_ids)
+            if swap_mode is not None and swap_mode != "morphology-matched"
+            else None
+        )
+        self.morphology_donors = (
+            MorphologyMatchedDonorSampler(
+                base,
+                seed=seed,
+                nearest_candidates=morphology_neighbors,
+            )
+            if swap_mode == "morphology-matched"
+            else None
+        )
 
     def __len__(self) -> int:
         return len(self.base)
@@ -274,6 +394,12 @@ class SimCLRPairDataset(Dataset[tuple[torch.Tensor, torch.Tensor, int, int]]):
             donor_images = [self.base[donor_index][0] for donor_index in donor_indices]
             first_image = swap_context(image, donor_images[0])
             second_image = swap_context(image, donor_images[1])
+        elif self.swap_mode == "morphology-matched":
+            assert self.morphology_donors is not None
+            donor_index = self.morphology_donors.sample(index, hospital_id, image)
+            donor_image, _, _ = self.base[donor_index]
+            first_image = image
+            second_image = swap_context(image, donor_image)
         elif self.swap_mode is None:
             first_image = image
             second_image = image
