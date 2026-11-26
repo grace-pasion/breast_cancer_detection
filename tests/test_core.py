@@ -32,9 +32,9 @@ from context_swap.data import (
 )
 from context_swap.losses import nt_xent_loss
 from context_swap.metrics import binary_classification_metrics
-from context_swap.models import BinaryClassifier, ResNet18
+from context_swap.models import BinaryClassifier, ResNet18, SimCLRModel
 from context_swap.summarize import _comparison_pairs, _resample_slide_clusters, summarize_runs
-from context_swap.train import _hospital_probe_split, run_experiment
+from context_swap.train import _hospital_probe_split, resume_simclr_projections, run_experiment
 
 
 class FakeWildsSubset(Dataset):
@@ -500,6 +500,84 @@ def test_context_swap_experiment_pretrains_and_saves_checkpoints(tmp_path: Path)
     assert (tmp_path / "cross-hospital-classifier.pt").is_file()
     assert (tmp_path / "cross-hospital-hospital-projected-classifier.pt").is_file()
     assert (tmp_path / "cross-hospital-random-projected-classifier.pt").is_file()
+
+
+def test_resume_simclr_projections_reuses_checkpoint_and_completed_outputs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    output_dir = tmp_path / "simclr"
+    output_dir.mkdir()
+    splits = CamelyonSplits(
+        train=HospitalImageDataset(FakeWildsSubset([0, 0, 3, 3], [0, 1, 0, 1])),
+        validation=HospitalImageDataset(FakeWildsSubset([1, 1], [0, 1])),
+        test=HospitalImageDataset(FakeWildsSubset([2, 2], [0, 1])),
+    )
+    config = ExperimentConfig(
+        output_dir=output_dir,
+        variants=("simclr",),
+        pretrain_epochs=1,
+        classifier_epochs=1,
+        batch_size=4,
+        num_workers=0,
+        sensitivity_samples=1,
+        sensitivity_contexts=1,
+        device="cpu",
+    )
+    checkpoint_path = output_dir / "simclr-simclr.pt"
+    model = SimCLRModel()
+    torch.save(
+        {"variant": "simclr", "state_dict": model.state_dict(), "seed": config.seed},
+        checkpoint_path,
+    )
+    prior_log_path = tmp_path / "prior.out"
+    prior_lines: list[str] = []
+    for experiment in ("simclr", "simclr-frozen"):
+        for split_name in ("validation", "test"):
+            prediction_file = f"{experiment}-{split_name}-predictions.npz"
+            np.savez_compressed(
+                output_dir / prediction_file,
+                sample_ids=np.array([0, 1]),
+                hospital_ids=np.array([1, 1]),
+                slide_ids=np.array([0, 1]),
+                labels=np.array([0, 1]),
+                probabilities=np.array([0.2, 0.8]),
+            )
+            metrics = {
+                "auroc": 0.75,
+                "predictions_file": prediction_file,
+                "context_sensitivity": {
+                    "center_count": 1,
+                    "contexts_per_center": 1,
+                    "mean_absolute_probability_change": 0.1,
+                    "mean_feature_cosine_distance": 0.2,
+                },
+            }
+            prior_lines.append(f"  {experiment} {split_name}: {json.dumps(metrics)}")
+    prior_log_path.write_text("\n".join(prior_lines))
+    monkeypatch.setattr(
+        "context_swap.train._pretrain_simclr",
+        lambda *args: pytest.fail("The completed pretraining checkpoint must be reused."),
+    )
+
+    results = resume_simclr_projections(
+        splits,
+        config,
+        checkpoint_path,
+        prior_log_path,
+    )
+
+    assert set(results["experiments"]) == {
+        "simclr",
+        "simclr-frozen",
+        "simclr-hospital-projected",
+        "simclr-random-projected",
+    }
+    assert results["experiments"]["simclr"]["validation"]["auroc"] == 0.75
+    assert results["experiments"]["simclr-hospital-projected"]["validation"][
+        "predictions_file"
+    ] == "simclr-hospital-projected-validation-predictions.npz"
+    assert (output_dir / "results.json").is_file()
 
 
 def test_morphology_matched_experiment_runs_and_saves_predictions(tmp_path: Path) -> None:

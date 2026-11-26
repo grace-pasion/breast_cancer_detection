@@ -5,7 +5,7 @@ from pathlib import Path
 
 from context_swap.config import VARIANTS, ExperimentConfig
 from context_swap.data import load_camelyon17
-from context_swap.train import run_experiment
+from context_swap.train import resume_simclr_projections, run_experiment
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -45,11 +45,22 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Download and load the official splits, then exit without training.",
     )
+    parser.add_argument(
+        "--resume-simclr-checkpoint",
+        type=Path,
+        help="Resume missing SimCLR projection controls from a saved pretraining checkpoint.",
+    )
+    parser.add_argument(
+        "--prior-training-log",
+        type=Path,
+        help="SimCLR stdout log containing the already completed fine-tuned and frozen results.",
+    )
     return parser
 
 
 def main() -> None:
-    args = build_parser().parse_args()
+    parser = build_parser()
+    args = parser.parse_args()
     config = ExperimentConfig(
         data_dir=args.data_dir,
         output_dir=args.output_dir,
@@ -72,6 +83,8 @@ def main() -> None:
         f"validation={len(splits.validation):,}, test={len(splits.test):,}"
     )
     if args.prepare_data_only:
+        if args.resume_simclr_checkpoint is not None or args.prior_training_log is not None:
+            parser.error("SimCLR recovery cannot be combined with --prepare-data-only.")
         for split_name, split in (
             ("train", splits.train),
             ("validation", splits.validation),
@@ -83,6 +96,18 @@ def main() -> None:
                 f"label={label}, hospital={hospital_id}"
             )
         print("Dataset preparation complete; no model training was started.")
+        return
+    if (args.resume_simclr_checkpoint is None) != (args.prior_training_log is None):
+        parser.error("--resume-simclr-checkpoint and --prior-training-log must be used together.")
+    if args.resume_simclr_checkpoint is not None and args.prior_training_log is not None:
+        results = resume_simclr_projections(
+            splits,
+            config,
+            args.resume_simclr_checkpoint,
+            args.prior_training_log,
+        )
+        print(f"\nSaved metrics to {config.output_dir / 'results.json'}")
+        print(f"Completed variants: {', '.join(results['experiments'])}")
         return
     results = run_experiment(splits, config)
     print(f"\nSaved metrics to {config.output_dir / 'results.json'}")

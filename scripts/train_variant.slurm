@@ -2,7 +2,7 @@
 #SBATCH --job-name=context-swap
 #SBATCH --output=/home/gpasion0/nobackup/archive/context-swap/logs/context-swap-%j.out
 #SBATCH --error=/home/gpasion0/nobackup/archive/context-swap/logs/context-swap-%j.err
-#SBATCH --time=05:00:00
+#SBATCH --time=1-00:00:00
 #SBATCH --mem=64G
 #SBATCH --cpus-per-task=8
 #SBATCH --gpus=1

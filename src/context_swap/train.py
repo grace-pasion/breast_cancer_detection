@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import random
+import re
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -391,6 +392,249 @@ def _projection_variance_fraction(features: torch.Tensor, direction: torch.Tenso
     return float((removed_variance / total_variance).item())
 
 
+def _run_projection_modes(
+    variant: str,
+    splits: CamelyonSplits,
+    config: ExperimentConfig,
+    device: torch.device,
+    pretrained_encoder: nn.Module | None,
+    hospital_direction: torch.Tensor | None,
+    features: torch.Tensor | None,
+    sampled_hospitals: list[int] | None,
+    probe_before: float | None,
+    training_diagnostics: dict[str, Any],
+    projection_modes: tuple[str, ...],
+) -> dict[str, Any]:
+    experiment_results: dict[str, Any] = {}
+    for training_mode in projection_modes:
+        _seed_everything(config.seed)
+        classifier_encoder = deepcopy(pretrained_encoder) if pretrained_encoder is not None else None
+        projection_mode = "none" if training_mode == "finetune" else training_mode
+        projection = (
+            _projection_vector(projection_mode, hospital_direction, config.seed)
+            if hospital_direction is not None
+            else None
+        )
+        classifier = BinaryClassifier(classifier_encoder, projection).to(device)
+        freeze_encoder = training_mode != "finetune"
+        _fit_classifier(classifier, splits.train, config, device, freeze_encoder)
+
+        experiment_name = (
+            variant
+            if training_mode == "finetune"
+            else f"{variant}-frozen"
+            if projection_mode == "none"
+            else f"{variant}-{projection_mode}-projected"
+        )
+        classifier_path = config.output_dir / f"{experiment_name}-classifier.pt"
+        classifier_path.parent.mkdir(parents=True, exist_ok=True)
+        torch.save(
+            {
+                "variant": experiment_name,
+                "state_dict": classifier.state_dict(),
+                "seed": config.seed,
+                "projection_mode": projection_mode,
+                "freeze_encoder": freeze_encoder,
+            },
+            classifier_path,
+        )
+
+        applied_probe_accuracy: float | None = None
+        if variant != "baseline":
+            if projection_mode == "none":
+                applied_probe_accuracy = probe_before
+            else:
+                assert projection is not None and features is not None and sampled_hospitals is not None
+                applied_probe_accuracy = _hospital_probe_accuracy(
+                    _project_features(features, projection),
+                    sampled_hospitals,
+                    config.seed,
+                )
+        result: dict[str, Any] = {
+            "variant": experiment_name,
+            "pretraining_variant": variant,
+            "projection_mode": projection_mode,
+            "training_diagnostics": {
+                **training_diagnostics,
+                "hospital_probe_accuracy_after_applied_projection": applied_probe_accuracy,
+                "applied_projection_variance_fraction": (
+                    _projection_variance_fraction(features, projection)
+                    if projection is not None and features is not None
+                    else 0.0
+                )
+                if variant != "baseline"
+                else None,
+                "downstream_training_mode": (
+                    "fine-tuned" if training_mode == "finetune" else "frozen-encoder-linear-head"
+                ),
+            },
+        }
+        for split_name, split in (("validation", splits.validation), ("test", splits.test)):
+            split_metrics, prediction_data = _predict(classifier, split, config, device)
+            prediction_path = config.output_dir / f"{experiment_name}-{split_name}-predictions.npz"
+            np.savez_compressed(prediction_path, **prediction_data)
+            result[split_name] = {
+                **split_metrics,
+                "predictions_file": prediction_path.name,
+            }
+            result[split_name]["context_sensitivity"] = _context_sensitivity(
+                classifier,
+                split,
+                splits.train,
+                config,
+                device,
+                hospital_direction if freeze_encoder else None,
+            )
+            print(
+                f"  {experiment_name} {split_name}: "
+                f"{json.dumps(result[split_name], sort_keys=True)}"
+            )
+        experiment_results[experiment_name] = result
+    return experiment_results
+
+
+def _read_logged_simclr_results(log_path: Path, output_dir: Path) -> dict[str, Any]:
+    line_pattern = re.compile(r"^(simclr(?:-frozen)?) (validation|test): (\{.*\})$")
+    split_results: dict[str, dict[str, dict[str, Any]]] = {}
+    for line in log_path.read_text().splitlines():
+        match = line_pattern.match(line.strip())
+        if match is None:
+            continue
+        experiment_name, split_name, serialized = match.groups()
+        experiment_splits = split_results.setdefault(experiment_name, {})
+        if split_name in experiment_splits:
+            raise ValueError(f"Duplicate {split_name} results for {experiment_name} in {log_path}.")
+        experiment_splits[split_name] = json.loads(serialized)
+
+    expected_experiments = {"simclr", "simclr-frozen"}
+    if set(split_results) != expected_experiments or any(
+        set(splits) != {"validation", "test"} for splits in split_results.values()
+    ):
+        raise ValueError(f"{log_path} does not contain complete fine-tuned and frozen SimCLR metrics.")
+
+    results: dict[str, Any] = {}
+    for experiment_name, splits in split_results.items():
+        for split_result in splits.values():
+            prediction_file = Path(split_result.get("predictions_file", ""))
+            if (
+                not prediction_file.name
+                or prediction_file.is_absolute()
+                or ".." in prediction_file.parts
+                or not (output_dir / prediction_file).is_file()
+            ):
+                raise ValueError(
+                    f"Missing or invalid prediction artifact for {experiment_name}: "
+                    f"{prediction_file}"
+                )
+        results[experiment_name] = {
+            "variant": experiment_name,
+            "pretraining_variant": "simclr",
+            "projection_mode": "none",
+            "training_diagnostics": {
+                "downstream_training_mode": (
+                    "fine-tuned" if experiment_name == "simclr" else "frozen-encoder-linear-head"
+                )
+            },
+            **splits,
+        }
+    return results
+
+
+def resume_simclr_projections(
+    splits: CamelyonSplits,
+    config: ExperimentConfig,
+    checkpoint_path: Path,
+    prior_log_path: Path,
+) -> dict[str, Any]:
+    """Continue SimCLR projection controls from its completed pretraining checkpoint."""
+    if config.variants != ("simclr",):
+        raise ValueError("SimCLR projection recovery requires variants=('simclr',).")
+    if not config.output_dir.is_dir():
+        raise ValueError(f"SimCLR output directory does not exist: {config.output_dir}")
+    results_path = config.output_dir / "results.json"
+    if results_path.exists():
+        raise FileExistsError(f"Refusing to overwrite existing results: {results_path}")
+    for artifact in (
+        "simclr-hospital-projected-classifier.pt",
+        "simclr-random-projected-classifier.pt",
+        "simclr-hospital-projected-validation-predictions.npz",
+        "simclr-hospital-projected-test-predictions.npz",
+        "simclr-random-projected-validation-predictions.npz",
+        "simclr-random-projected-test-predictions.npz",
+    ):
+        if (config.output_dir / artifact).exists():
+            raise FileExistsError(
+                f"Refusing to overwrite existing projection output: {config.output_dir / artifact}"
+            )
+    if not checkpoint_path.is_file() or not prior_log_path.is_file():
+        raise FileNotFoundError("The SimCLR checkpoint and prior training log must both exist.")
+
+    experiments = _read_logged_simclr_results(prior_log_path, config.output_dir)
+    device = _resolve_device(config.device)
+    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+    if checkpoint.get("variant") != "simclr" or checkpoint.get("seed") != config.seed:
+        raise ValueError("The saved SimCLR checkpoint does not match the requested variant and seed.")
+    contrastive_model = SimCLRModel()
+    contrastive_model.load_state_dict(checkpoint["state_dict"], strict=True)
+    pretrained_encoder = contrastive_model.encoder.to(device)
+    del contrastive_model
+
+    _seed_everything(config.seed)
+    features, sampled_hospitals = _training_features(
+        pretrained_encoder, splits.train, config, device
+    )
+    probe_train_indices, probe_test_indices = _hospital_probe_split(
+        sampled_hospitals, config.seed
+    )
+    direction_hospitals = [sampled_hospitals[index] for index in probe_train_indices]
+    hospital_direction = _hospital_direction(
+        features[probe_train_indices], direction_hospitals
+    )
+    probe_before = _hospital_probe_accuracy(features, sampled_hospitals, config.seed)
+    probe_after_hospital = _hospital_probe_accuracy(
+        _project_features(features, hospital_direction), sampled_hospitals, config.seed
+    )
+    training_diagnostics = {
+        "hospital_probe_accuracy_before_projection": probe_before,
+        "hospital_probe_accuracy_after_hospital_projection": probe_after_hospital,
+        "hospital_direction_training_samples": len(probe_train_indices),
+        "hospital_probe_evaluation_samples": len(probe_test_indices),
+        "hospital_direction_hospitals": sorted(set(sampled_hospitals)),
+        "hospital_projection_variance_fraction": _projection_variance_fraction(
+            features, hospital_direction
+        ),
+    }
+    experiments.update(
+        _run_projection_modes(
+            "simclr",
+            splits,
+            config,
+            device,
+            pretrained_encoder,
+            hospital_direction,
+            features,
+            sampled_hospitals,
+            probe_before,
+            training_diagnostics,
+            ("hospital", "random"),
+        )
+    )
+    results: dict[str, Any] = {
+        "dataset": "Camelyon17-WILDS",
+        "seed": config.seed,
+        "device": str(device),
+        "configuration": {
+            key: str(value) if isinstance(value, Path) else value
+            for key, value in vars(config).items()
+        },
+        "experiments": experiments,
+    }
+    temporary_path = results_path.with_suffix(".json.tmp")
+    temporary_path.write_text(json.dumps(results, indent=2, sort_keys=True) + "\n")
+    temporary_path.replace(results_path)
+    return results
+
+
 def run_variant(
     variant: str,
     splits: CamelyonSplits,
@@ -405,6 +649,9 @@ def run_variant(
     print(f"\n== {variant} on {device} ==")
 
     hospital_direction: torch.Tensor | None = None
+    features: torch.Tensor | None = None
+    sampled_hospitals: list[int] | None = None
+    probe_before: float | None = None
     training_diagnostics: dict[str, Any] = {}
     if variant != "baseline":
         contrastive_model = SimCLRModel().to(device)
@@ -467,92 +714,19 @@ def run_variant(
         pretrained_encoder = None
         projection_modes = ("finetune",)
 
-    experiment_results: dict[str, Any] = {}
-    for training_mode in projection_modes:
-        _seed_everything(config.seed)
-        classifier_encoder = deepcopy(pretrained_encoder) if pretrained_encoder is not None else None
-        projection_mode = "none" if training_mode == "finetune" else training_mode
-        projection = (
-            _projection_vector(projection_mode, hospital_direction, config.seed)
-            if hospital_direction is not None
-            else None
-        )
-        classifier = BinaryClassifier(classifier_encoder, projection).to(device)
-        freeze_encoder = training_mode != "finetune"
-        _fit_classifier(classifier, splits.train, config, device, freeze_encoder)
-
-        experiment_name = (
-            variant
-            if training_mode == "finetune"
-            else f"{variant}-frozen"
-            if projection_mode == "none"
-            else f"{variant}-{projection_mode}-projected"
-        )
-        classifier_path = config.output_dir / f"{experiment_name}-classifier.pt"
-        classifier_path.parent.mkdir(parents=True, exist_ok=True)
-        torch.save(
-            {
-                "variant": experiment_name,
-                "state_dict": classifier.state_dict(),
-                "seed": config.seed,
-                "projection_mode": projection_mode,
-                "freeze_encoder": freeze_encoder,
-            },
-            classifier_path,
-        )
-
-        applied_probe_accuracy: float | None = None
-        if variant != "baseline":
-            if projection_mode == "none":
-                applied_probe_accuracy = probe_before
-            else:
-                assert projection is not None
-                applied_probe_accuracy = _hospital_probe_accuracy(
-                    _project_features(features, projection),
-                    sampled_hospitals,
-                    config.seed,
-                )
-        result: dict[str, Any] = {
-            "variant": experiment_name,
-            "pretraining_variant": variant,
-            "projection_mode": projection_mode,
-            "training_diagnostics": {
-                **training_diagnostics,
-                "hospital_probe_accuracy_after_applied_projection": applied_probe_accuracy,
-                "applied_projection_variance_fraction": (
-                    _projection_variance_fraction(features, projection)
-                    if projection is not None
-                    else 0.0
-                )
-                if variant != "baseline"
-                else None,
-                "downstream_training_mode": (
-                    "fine-tuned" if training_mode == "finetune" else "frozen-encoder-linear-head"
-                ),
-            },
-        }
-        for split_name, split in (("validation", splits.validation), ("test", splits.test)):
-            split_metrics, prediction_data = _predict(classifier, split, config, device)
-            prediction_path = config.output_dir / f"{experiment_name}-{split_name}-predictions.npz"
-            np.savez_compressed(prediction_path, **prediction_data)
-            result[split_name] = {
-                **split_metrics,
-                "predictions_file": prediction_path.name,
-            }
-            result[split_name]["context_sensitivity"] = _context_sensitivity(
-                classifier,
-                split,
-                splits.train,
-                config,
-                device,
-                hospital_direction if freeze_encoder else None,
-            )
-            print(
-                f"  {experiment_name} {split_name}: "
-                f"{json.dumps(result[split_name], sort_keys=True)}"
-            )
-        experiment_results[experiment_name] = result
-    return experiment_results
+    return _run_projection_modes(
+        variant,
+        splits,
+        config,
+        device,
+        pretrained_encoder,
+        hospital_direction,
+        features if variant != "baseline" else None,
+        sampled_hospitals if variant != "baseline" else None,
+        probe_before if variant != "baseline" else None,
+        training_diagnostics,
+        projection_modes,
+    )
 
 
 def run_experiment(

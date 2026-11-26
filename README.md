@@ -18,6 +18,7 @@ diagnostic tool**.
 - [Prepare data on the CPU node](#prepare-data-on-the-cpu-node)
 - [Run locally](#run)
 - [Slurm training](#slurm-training)
+- [Cross-hospital generalization folds](#cross-hospital-generalization-folds)
 - [Tests and checks](#tests-and-checks)
 - [Implementation notes](#implementation-notes)
 - [Study proposal](./PROJECT.md)
@@ -70,12 +71,23 @@ training-donor contexts for the same held-out center. The analysis report also
 includes reliability and morphology-donor diagnostics. If a split contains
 only one class, the AUROC is reported as `null` because it is undefined.
 
+The separate `context_swap.generalization` workflow reassigns distinct
+validation and test hospitals and trains on the remaining hospitals. For a
+cross-hospital run it also compares layer-4-only fine-tuning, stain-style
+training augmentation, stain-style SimCLR pretraining, and center-only versus
+context-only image views. This is a separate run family and writes to a new,
+unique run directory; it does not modify standard-run outputs.
+
 ## Repository map
 
 - [`src/context_swap/data.py`](./src/context_swap/data.py) handles WILDS split
   metadata, context swaps, and SimCLR pair datasets.
 - [`src/context_swap/train.py`](./src/context_swap/train.py) contains
   pretraining, classifier training, evaluation, and prediction export.
+- [`src/context_swap/generalization.py`](./src/context_swap/generalization.py)
+  implements hospital-held-out folds and the cross-hospital robustness controls.
+- [`src/context_swap/hed_augmentation.py`](./src/context_swap/hed_augmentation.py)
+  adds a training-only H&E concentration-jitter arm to a completed pilot.
 - [`models.py`](./src/context_swap/models.py),
   [`losses.py`](./src/context_swap/losses.py),
   [`metrics.py`](./src/context_swap/metrics.py), and
@@ -184,7 +196,7 @@ The output directory contains:
 ## Slurm training
 
 The Slurm scripts request one generic GPU from the `cs3` partition per
-pretraining family, allow up to five hours per job, run the six families in an
+pretraining family, allow up to one day per job, run the six families in an
 `afterok` chain, use the staged no-backup
 dataset, and disable network access. Each variant writes to its own directory;
 an `afterok` CPU job then aggregates their metrics into
@@ -201,6 +213,49 @@ bash scripts/submit_all.sh [run-name] [seed]
 
 This command submits jobs; it is intentionally separate from data preparation.
 Do not run it until the dataset is prepared and the experiment is approved.
+If SimCLR pretraining completed but its downstream projection controls timed
+out, and its pretraining checkpoint and stdout log are intact, continue only
+the missing projection work without rerunning pretraining:
+
+```bash
+sbatch scripts/continue_simclr.slurm [run-name] [prior-simclr-job-id] [seed]
+```
+
+This recovers completed fine-tuned and frozen results from the prior log and
+uses the saved encoder checkpoint for the hospital- and random-projection
+classifiers. It does not resume a partially trained classifier at its exact
+optimizer step.
+
+## Cross-hospital generalization folds
+
+After preparing the dataset and selecting a new run name, submit one fold/seed
+pilot with distinct validation and test hospitals. For example, validation
+hospital `4` and test hospital `2` means training on hospitals `0`, `1`, and
+`3`. The pilot runs baseline and cross-hospital methods, their new
+fine-tuning and spatial controls, and a stain-style SimCLR control; its
+analysis job is submitted only if training succeeds:
+
+```bash
+bash scripts/submit_generalization_fold.sh context-swap-generalization-pilot 4 2 43
+```
+
+The submission wrapper refuses to reuse an existing run directory. To run a
+different fold or seed, use a different run name; review the pilot results
+before scaling to more folds or seeds. The Slurm script runs
+`python -m context_swap.generalization` directly and records fold membership
+in `fold_metadata.json`. Fold analyses must not be combined as repeated-seed
+runs unless they share the same held-out hospitals and configuration.
+
+To compare H&E-specific stain-concentration jitter with the pilot's existing
+per-channel optical-density jitter, submit the follow-up with the pilot's
+analysis job ID. It waits for the pilot analysis, reuses its cross-hospital
+checkpoint, augments training images only, and writes a new
+`analysis-hed-augmentation/` report without replacing the initial report:
+
+```bash
+bash scripts/submit_hed_augmentation.sh <run-name> <pilot-analysis-job-id> [seed]
+```
+
 For future runs, record the exact checkout and Python environment before
 submission (`git rev-parse HEAD`, `git status --short`, `python --version`, and
 `python -m pip freeze`) alongside the run name. `results.json` stores the
