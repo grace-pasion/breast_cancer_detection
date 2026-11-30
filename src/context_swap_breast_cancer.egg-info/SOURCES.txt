@@ -3,9 +3,13 @@ pyproject.toml
 src/context_swap/__init__.py
 src/context_swap/__main__.py
 src/context_swap/aggregate.py
+src/context_swap/analyze.py
 src/context_swap/cli.py
 src/context_swap/config.py
 src/context_swap/data.py
+src/context_swap/dose_response.py
+src/context_swap/generalization.py
+src/context_swap/hed_augmentation.py
 src/context_swap/losses.py
 src/context_swap/metrics.py
 src/context_swap/models.py
@@ -18,3 +22,5 @@ src/context_swap_breast_cancer.egg-info/entry_points.txt
 src/context_swap_breast_cancer.egg-info/requires.txt
 src/context_swap_breast_cancer.egg-info/top_level.txt
 tests/test_core.py
+tests/test_dose_response.py
+tests/test_generalization.py

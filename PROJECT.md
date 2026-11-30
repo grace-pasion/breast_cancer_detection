@@ -95,14 +95,25 @@ sensitivity and hospital information in the representation; it does not by
 itself prove causality. Report the method for estimating this alignment and
 include a random-direction baseline.
 
-### Secondary extension: graded context swaps
+### Primary extension: hospital-conditioned context dose-response
 
-The current method replaces the full outer ring. Add a small dose-response
-pilot that varies the proportion or blend strength of the replaced ring while
-keeping the center fixed. Measure OOD performance, prediction sensitivity, and
-hospital-probe accuracy at each level. This can reveal whether more
-context-invariance helps consistently, plateaus, or damages useful signal.
-Keep donor sampling restricted to the training split.
+The post-hoc `context_swap.dose_response` analysis now varies the fraction of
+the outer ring replaced while keeping each held-out patch's center and label
+fixed. It uses nested, outer-to-inner context shells at requested doses of
+0%, 25%, 50%, 75%, and 100%, and reports the realized pixel fractions because
+shell boundaries do not always match the requested percentages exactly.
+Random cross-hospital donors are compared with the existing coarse
+tissue-occupancy-matched donors, stratified by training donor hospital.
+Validation and test metrics, same-patch probability changes, and feature
+cosine distances are written without retraining.
+
+The dose-response curve is the primary figure for the question, “When does
+changing hospital context remove a shortcut, and when does it remove useful
+tissue information?” The analysis is inference-only and defaults to 512
+patches per held-out hospital; it can evaluate the full split when requested.
+Its SVG is descriptive and has no confidence intervals. Analyze separate
+completed folds and seeds before making broad claims, and continue to treat
+coarse occupancy matching as a proxy rather than semantic histomorphology.
 
 ### Supporting diagnostic: center versus context
 

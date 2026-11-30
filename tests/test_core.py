@@ -5,6 +5,7 @@ import json
 import random
 import sys
 from collections import Counter
+from itertools import pairwise
 from pathlib import Path
 from typing import ClassVar
 from xml.etree import ElementTree
@@ -26,9 +27,12 @@ from context_swap.data import (
     MorphologyMatchedDonorSampler,
     SensitivityDataset,
     SimCLRPairDataset,
+    context_replacement_fraction,
+    context_replacement_mask,
     image_to_tensor,
     load_camelyon17,
     swap_context,
+    swap_context_dose,
 )
 from context_swap.losses import nt_xent_loss
 from context_swap.metrics import binary_classification_metrics
@@ -76,6 +80,32 @@ def test_swap_context_preserves_center_and_replaces_only_the_ring() -> None:
     assert torch.all(swapped[:, :start] == 1)
     assert torch.all(swapped[:, start + 32 :] == 1)
     assert torch.equal(source[:, :start], torch.zeros_like(source[:, :start]))
+
+
+def test_context_dose_is_nested_and_preserves_the_center() -> None:
+    source = torch.zeros((3, 96, 96))
+    donor = torch.ones_like(source)
+    start = (96 - 32) // 2
+    center = (slice(None), slice(start, start + 32), slice(start, start + 32))
+    doses = (0.0, 0.25, 0.5, 0.75, 1.0)
+    masks = [context_replacement_mask(96, 96, dose) for dose in doses]
+
+    assert torch.equal(swap_context_dose(source, donor, 0), source)
+    assert torch.equal(swap_context_dose(source, donor, 1), swap_context(source, donor))
+    assert all(torch.all(~smaller | larger) for smaller, larger in pairwise(masks))
+    assert all(torch.equal(swap_context_dose(source, donor, dose)[center], source[center]) for dose in doses)
+    assert all(
+        abs(context_replacement_fraction(96, 96, dose) - dose) < 0.04
+        for dose in doses[1:-1]
+    )
+
+
+@pytest.mark.parametrize("dose", [-0.1, 1.1, float("nan")])
+def test_context_dose_rejects_invalid_values(dose: float) -> None:
+    image = torch.zeros((3, 96, 96))
+
+    with pytest.raises(ValueError, match="dose must be finite"):
+        swap_context_dose(image, image, dose)
 
 
 def test_donor_sampler_respects_hospital_and_excludes_source() -> None:
@@ -189,6 +219,17 @@ def test_morphology_sampler_prefers_matching_ring_occupancy() -> None:
     assert donor_index in (2, 4)
     assert audit["matched"]["mean"] < audit["random"]["mean"]
     assert len(audit["hospital_pair_counts"]) == 6
+
+
+def test_morphology_sampler_can_restrict_donors_to_a_training_hospital() -> None:
+    base = HospitalImageDataset(FakeWildsSubset([0, 0, 3, 3, 4, 4], [0, 1, 0, 1, 0, 1]))
+    sampler = MorphologyMatchedDonorSampler(base, seed=4, pool_per_hospital=2)
+
+    donor_index = sampler.sample_for_hospital(1, base[0][0], 4, random.Random(12))
+
+    assert base.hospital_ids[donor_index] == 4
+    with pytest.raises(ValueError, match="another hospital"):
+        sampler.sample_for_hospital(4, base[0][0], 4)
 
 
 def test_hospital_dataset_reads_wilds_metadata() -> None:

@@ -25,6 +25,7 @@ dev = [
 [project.scripts]
 context-swap = "context_swap.cli:main"
 context-swap-summarize = "context_swap.summarize:main"
+context-swap-dose-response = "context_swap.dose_response:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -314,6 +314,54 @@ source/donor-hospital pair counts. These donor diagnostics are descriptive
 training-pool audits, not inferential tests or evidence of semantic histology
 matching.
 
+## Hospital-conditioned context dose-response
+
+Evaluate completed classifier checkpoints without retraining. The analysis
+keeps each held-out patch's center and label fixed, then replaces nested,
+outer-to-inner portions of its context with donors from one training hospital
+at a time. It compares random donors with the existing coarse 4 × 4
+tissue-occupancy-matched donors. The default requested doses are 0%, 25%, 50%,
+75%, and 100%; the output also records the realized pixel fractions because
+the image is replaced in whole concentric shells. For each same patch, it
+reports AUROC, AUPRC, Brier score, absolute probability change, and feature
+cosine distance from the original prediction.
+
+Run this on a completed standard run or hospital-fold run that contains
+`baseline` and `cross-hospital` classifier checkpoints. Fold membership is
+reconstructed from `fold_metadata.json`; standard runs use the official WILDS
+splits. The default is a deterministic sample of 512 patches per held-out
+hospital to keep inference costs bounded; use `--sample-count 0` for the full
+split. The command does not submit jobs or train models:
+
+```bash
+context-swap-dose-response \
+  --data-dir /path/to/camelyon17-data \
+  --run-dir /path/to/completed-run \
+  --output-dir /path/to/completed-run/dose-response
+```
+
+Use `--models baseline cross-hospital cross-hospital-hospital-projected` to
+include additional saved variants, `--splits test` to limit evaluation to the
+test hospital, or `--device cpu` to avoid GPU use. The command refuses to
+overwrite an existing output directory. It writes `metrics.csv`,
+sample-aligned `predictions.csv`, `dose-response-auroc.svg`, and
+`run_metadata.json`. The SVG is a descriptive single-run figure without
+confidence intervals; use distinct completed folds/seeds and analyze them
+separately before making broad generalization claims.
+
+For a bounded GPU run through Slurm (one GPU, 512 patches per held-out
+hospital), first ensure the experiment log directory exists, then submit:
+
+```bash
+mkdir -p /home/gpasion0/nobackup/archive/context-swap/logs
+sbatch --partition=cs3 --qos=cs scripts/dose_response.slurm \
+  context-swap-generalization-pilot-fold4-test2-seed43 512
+```
+
+The job script checks the completed checkpoints and staged dataset, refuses to
+overwrite an existing dose-response output, and writes the normal Slurm logs
+under the experiment root.
+
 ## Tests and checks
 
 Run the unit and CPU integration tests and check Python lint:

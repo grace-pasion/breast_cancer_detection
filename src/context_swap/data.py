@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import random
 from collections import defaultdict
 from pathlib import Path
@@ -57,6 +58,16 @@ def image_to_tensor(image: object) -> torch.Tensor:
 
 def swap_context(center_image: torch.Tensor, donor_image: torch.Tensor) -> torch.Tensor:
     """Keep the original center and replace its surrounding ring with a donor's."""
+    _validate_context_images(center_image, donor_image)
+    height = center_image.shape[1]
+    start = (height - CENTER_SIZE) // 2
+    end = start + CENTER_SIZE
+    swapped = donor_image.clone()
+    swapped[:, start:end, start:end] = center_image[:, start:end, start:end]
+    return swapped
+
+
+def _validate_context_images(center_image: torch.Tensor, donor_image: torch.Tensor) -> None:
     if center_image.shape != donor_image.shape:
         raise ValueError(
             f"Source and donor image shapes must match, got "
@@ -68,11 +79,66 @@ def swap_context(center_image: torch.Tensor, donor_image: torch.Tensor) -> torch
     if height != width or CENTER_SIZE > height or CENTER_SIZE % 2:
         raise ValueError(f"Cannot place a {CENTER_SIZE}x{CENTER_SIZE} center in {height}x{width}")
 
+
+def context_replacement_mask(height: int, width: int, dose: float) -> torch.Tensor:
+    """Return a nested outer-to-inner context mask approximating the requested dose."""
+    if not math.isfinite(dose) or not 0 <= dose <= 1:
+        raise ValueError("Context replacement dose must be finite and between 0 and 1.")
+    if height != width or CENTER_SIZE > height or CENTER_SIZE % 2:
+        raise ValueError(f"Cannot place a {CENTER_SIZE}x{CENTER_SIZE} center in {height}x{width}")
+
     start = (height - CENTER_SIZE) // 2
     end = start + CENTER_SIZE
-    swapped = donor_image.clone()
-    swapped[:, start:end, start:end] = center_image[:, start:end, start:end]
-    return swapped
+    rows = torch.arange(height)
+    columns = torch.arange(width)
+    row_distance = torch.where(
+        rows < start,
+        start - rows,
+        torch.where(rows >= end, rows - end + 1, 0),
+    )
+    column_distance = torch.where(
+        columns < start,
+        start - columns,
+        torch.where(columns >= end, columns - end + 1, 0),
+    )
+    distance = torch.maximum(row_distance[:, None], column_distance[None, :])
+    outer_context = distance > 0
+    if dose == 0:
+        return torch.zeros_like(outer_context)
+    if dose == 1:
+        return outer_context
+
+    target_pixels = round(float(outer_context.sum()) * dose)
+    best_mask = torch.zeros_like(outer_context)
+    best_key = (target_pixels, 0)
+    for shell in range(max(height, width), 0, -1):
+        candidate = distance >= shell
+        replaced_pixels = int(candidate.sum())
+        key = (abs(replaced_pixels - target_pixels), int(replaced_pixels > target_pixels))
+        if key < best_key:
+            best_mask = candidate
+            best_key = key
+    return best_mask
+
+
+def context_replacement_fraction(height: int, width: int, dose: float) -> float:
+    """Return the realized fraction of outer-context pixels selected at a dose."""
+    mask = context_replacement_mask(height, width, dose)
+    outer_pixels = height * width - CENTER_SIZE * CENTER_SIZE
+    return float(mask.sum()) / outer_pixels if outer_pixels else 0.0
+
+
+def swap_context_dose(
+    center_image: torch.Tensor,
+    donor_image: torch.Tensor,
+    dose: float,
+) -> torch.Tensor:
+    """Replace a dose of the outer ring while preserving the original center."""
+    _validate_context_images(center_image, donor_image)
+    mask = context_replacement_mask(*center_image.shape[1:], dose).to(center_image.device)
+    if dose == 0:
+        return center_image.clone()
+    return torch.where(mask.unsqueeze(0), donor_image, center_image)
 
 
 def _subset_hospital_ids(subset: object) -> list[int]:
@@ -403,6 +469,24 @@ class MorphologyMatchedDonorSampler:
                 f"No eligible cross-hospital morphology donor for source hospital {source_hospital}."
             )
         donor_hospital = random.choice(eligible_hospitals)
+        return self.sample_for_hospital(source_hospital, source_image, donor_hospital)
+
+    def sample_for_hospital(
+        self,
+        source_hospital: int,
+        source_image: torch.Tensor,
+        donor_hospital: int,
+        rng: random.Random | None = None,
+    ) -> int:
+        """Choose a morphology-matched donor from one specified training hospital."""
+        if donor_hospital == source_hospital:
+            raise ValueError("Morphology-matched donors must come from another hospital.")
+        if donor_hospital not in self.candidate_indices_by_hospital:
+            raise ValueError(
+                f"Hospital {donor_hospital} has no training candidates for morphology matching."
+            )
+        if source_image.shape != (3, IMAGE_SIZE, IMAGE_SIZE):
+            raise ValueError(f"Expected a 3x{IMAGE_SIZE}x{IMAGE_SIZE} source image.")
         source_descriptor = _ring_tissue_descriptor(source_image)
         descriptors = self.descriptors_by_hospital[donor_hospital]
         distances = torch.linalg.vector_norm(descriptors - source_descriptor, dim=1)
@@ -415,7 +499,8 @@ class MorphologyMatchedDonorSampler:
         )
         nearest = ranked[: min(self.nearest_candidates, len(ranked))]
         candidate_indices = self.candidate_indices_by_hospital[donor_hospital]
-        return candidate_indices[random.choice(nearest)]
+        chooser = rng if rng is not None else random
+        return candidate_indices[chooser.choice(nearest)]
 
 
 def augment_image(image: torch.Tensor) -> torch.Tensor:
