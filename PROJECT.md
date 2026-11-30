@@ -115,6 +115,17 @@ Its SVG is descriptive and has no confidence intervals. Analyze separate
 completed folds and seeds before making broad claims, and continue to treat
 coarse occupancy matching as a proxy rather than semantic histomorphology.
 
+#### Completed exploratory pilot
+
+The first post-hoc GPU run used training seed 43, training hospitals 0, 1, and
+3, validation hospital 4, and test hospital 2. It evaluated the baseline and
+cross-hospital classifiers on the same deterministic sample of 512 patches
+from each held-out split. Donors were drawn only from the three training
+hospitals. Dose-specific AUROC summaries and interpretation are recorded in
+the [paper outline](./PAPER_OUTLINE.md#exploratory-context-dose-response-pilot);
+they are single-fold sample estimates without confidence intervals, not
+repeated-fold evidence or estimates of performance across hospitals.
+
 ### Supporting diagnostic: center versus context
 
 Compare model predictions on center-only and context-only views to understand

@@ -349,6 +349,15 @@ sample-aligned `predictions.csv`, `dose-response-auroc.svg`, and
 confidence intervals; use distinct completed folds/seeds and analyze them
 separately before making broad generalization claims.
 
+The first GPU pilot completed for
+`context-swap-generalization-pilot-fold4-test2-seed43` (training seed 43,
+validation hospital 4, test hospital 2). It evaluated 512 held-out patches per
+split with the baseline and cross-hospital classifiers. The saved metrics show
+that dose effects vary by model, held-out hospital, and donor condition; this
+single-fold sample is exploratory, not evidence of broad hospital
+generalization. See the [paper outline](./PAPER_OUTLINE.md#exploratory-context-dose-response-pilot)
+for the pilot summary and its limitations.
+
 For a bounded GPU run through Slurm (one GPU, 512 patches per held-out
 hospital), first ensure the experiment log directory exists, then submit:
 

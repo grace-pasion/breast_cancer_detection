@@ -92,6 +92,33 @@ Fill from completed result artifacts; retain all seeds and conditions.
 | SimCLR + hospital projection | — | — | — | — | — |
 | Cross-hospital + hospital projection | — | — | — | — | — |
 
+### Exploratory context dose-response pilot
+
+The post-hoc pilot below is separate from the main repeated-seed/fold results
+above. It uses training seed 43, training hospitals 0, 1, and 3, validation
+hospital 4, test hospital 2, and a deterministic sample of 512 patches from
+each held-out split. Donors came only from training hospitals. The 100%
+columns are arithmetic means of the three donor-hospital-specific metrics;
+they are not pooled-patch estimates. The 0% source metric is unchanged across
+donor conditions.
+
+| Model | Held-out split | 0% source AUROC | 100% random donor AUROC | 100% occupancy-matched AUROC |
+|---|---|---:|---:|---:|
+| Baseline | Validation (hospital 4) | 0.920 | 0.577 | 0.458 |
+| Baseline | Test (hospital 2) | 0.617 | 0.519 | 0.544 |
+| Cross-hospital | Validation (hospital 4) | 0.173 | 0.534 | 0.382 |
+| Cross-hospital | Test (hospital 2) | 0.636 | 0.498 | 0.621 |
+
+These sample estimates show different responses across models, held-out
+hospitals, and donor conditions. In particular, full replacement does not
+produce a uniform AUROC change. The pilot is descriptive: one model-training
+seed, one validation/test hospital pair, 512 sampled patches per split, and
+no confidence intervals. It does not establish a causal mechanism or
+generalization across hospitals. Full per-dose AUROC, AUPRC, Brier, prediction
+change, and feature-distance results are in the run's
+`dose-response/metrics.csv`; the main figure is
+`dose-response/dose-response-auroc.svg`.
+
 For each metric, provide per-seed values and the across-seed mean and standard
 deviation. Keep slide-cluster bootstrap uncertainty separate from between-seed
 variation. Provide the primary interaction estimate and valid bootstrap
