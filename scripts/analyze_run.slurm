@@ -16,7 +16,7 @@ RUN_NAME="${1:?Usage: sbatch analyze_run.slurm RUN_NAME [VARIANT ...]}"
 shift
 VARIANTS=("$@")
 if (( ${#VARIANTS[@]} == 0 )); then
-    VARIANTS=(baseline simclr same-hospital cross-hospital hospital-diverse morphology-matched)
+    VARIANTS=(baseline vit-baseline simclr ijepa same-hospital cross-hospital hospital-diverse morphology-matched)
 fi
 
 if [[ ! "${RUN_NAME}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then

@@ -27,7 +27,7 @@ if [[ ! "${SEED}" =~ ^[0-9]+$ ]]; then
     exit 2
 fi
 case "${VARIANT}" in
-    baseline|simclr|same-hospital|cross-hospital|hospital-diverse|morphology-matched) ;;
+    baseline|vit-baseline|simclr|ijepa|same-hospital|cross-hospital|hospital-diverse|morphology-matched) ;;
     *)
         echo "Unsupported variant: ${VARIANT}" >&2
         exit 2
@@ -75,24 +75,41 @@ python -m context_swap \
     --prepare-data-only \
     --no-download
 nvidia-smi
-python - <<'PY'
+python - "${VARIANT}" <<'PY'
+import sys
+
 import torch
 
 from context_swap.losses import nt_xent_loss
-from context_swap.models import SimCLRModel
+from torch import nn
+
+from context_swap.models import BinaryClassifier, IJEPAEncoder, IJEPAModel, SimCLRModel
 
 if not torch.cuda.is_available() or torch.cuda.device_count() < 1:
     raise RuntimeError("No CUDA GPU is available inside this Slurm allocation.")
-model = SimCLRModel().to("cuda")
-first = torch.rand(2, 3, 96, 96, device="cuda")
-second = torch.rand(2, 3, 96, 96, device="cuda")
-loss = nt_xent_loss(model(first), model(second))
+variant = sys.argv[1]
+if variant == "ijepa":
+    model = IJEPAModel().to("cuda")
+    images = torch.rand(2, 3, 224, 224, device="cuda")
+    loss = model(images)
+elif variant == "vit-baseline":
+    model = BinaryClassifier(IJEPAEncoder()).to("cuda")
+    images = torch.rand(2, 3, 224, 224, device="cuda")
+    labels = torch.tensor([0.0, 1.0], device="cuda")
+    loss = nn.BCEWithLogitsLoss()(model(images), labels)
+else:
+    model = SimCLRModel().to("cuda")
+    first = torch.rand(2, 3, 96, 96, device="cuda")
+    second = torch.rand(2, 3, 96, 96, device="cuda")
+    loss = nt_xent_loss(model(first), model(second))
 loss.backward()
 torch.optim.AdamW(model.parameters(), lr=3e-4).step()
+if variant == "ijepa":
+    model.update_target_encoder(momentum=0.996)
 torch.cuda.synchronize()
 if not torch.isfinite(loss).item():
-    raise RuntimeError("CUDA preflight produced a non-finite SimCLR loss.")
-print(f"CUDA training-step preflight: {torch.cuda.get_device_name(0)}, loss={loss.item():.4f}")
+    raise RuntimeError(f"CUDA preflight produced a non-finite {variant} loss.")
+print(f"CUDA training-step preflight ({variant}): {torch.cuda.get_device_name(0)}, loss={loss.item():.4f}")
 PY
 
 python -m context_swap \

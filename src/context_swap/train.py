@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import random
 import re
 from copy import deepcopy
@@ -20,6 +21,7 @@ from context_swap.config import ExperimentConfig
 from context_swap.data import (
     CamelyonSplits,
     HospitalImageDataset,
+    IJEPAViewDataset,
     LabeledViewDataset,
     PairMode,
     SensitivityDataset,
@@ -27,7 +29,7 @@ from context_swap.data import (
 )
 from context_swap.losses import nt_xent_loss
 from context_swap.metrics import binary_classification_metrics
-from context_swap.models import BinaryClassifier, SimCLRModel
+from context_swap.models import BinaryClassifier, IJEPAEncoder, IJEPAModel, SimCLRModel
 
 
 def _seed_everything(seed: int) -> None:
@@ -106,6 +108,77 @@ def _pretrain_simclr(
             raise ValueError("SimCLR needs at least two training examples in a batch.")
         print(f"  pretrain epoch {epoch + 1}/{config.pretrain_epochs}: loss={np.mean(losses):.4f}")
     return augmentation_diagnostics
+
+
+def _pretrain_ijepa(
+    model: IJEPAModel,
+    dataset: HospitalImageDataset,
+    config: ExperimentConfig,
+    device: torch.device,
+) -> dict[str, Any]:
+    loader = _loader(
+        IJEPAViewDataset(dataset),
+        config.batch_size,
+        config.num_workers,
+        shuffle=True,
+        seed=config.seed,
+        device=device,
+    )
+    optimizer = torch.optim.AdamW(
+        (parameter for parameter in model.parameters() if parameter.requires_grad),
+        lr=config.learning_rate,
+    )
+    total_steps = config.pretrain_epochs * len(loader)
+    if total_steps == 0:
+        raise ValueError("The training split is empty; I-JEPA pretraining cannot run.")
+
+    model.train()
+    step = 0
+    for epoch in range(config.pretrain_epochs):
+        losses: list[float] = []
+        for images, _, _ in loader:
+            images = images.to(device, non_blocking=True)
+            optimizer.zero_grad(set_to_none=True)
+            loss = model(images)
+            loss.backward()
+            optimizer.step()
+
+            progress = step / max(1, total_steps - 1)
+            momentum = 1 - (1 - 0.996) * (1 + math.cos(math.pi * progress)) / 2
+            model.update_target_encoder(momentum)
+            step += 1
+            losses.append(float(loss.detach().item()))
+        if not losses:
+            raise ValueError("The training split is empty; no I-JEPA updates were performed.")
+        print(f"  pretrain epoch {epoch + 1}/{config.pretrain_epochs}: loss={np.mean(losses):.4f}")
+    return {
+        "pretraining_context": "original Camelyon17 training image; no context swap",
+        "ijepa_architecture": {
+            "architecture": "ViT-Base/16",
+            "input_size": model.context_encoder.image_size,
+            "patch_size": model.context_encoder.patch_size,
+            "embedding_dim": model.encoder_embed_dim,
+            "context_depth": model.encoder_depth,
+            "attention_heads": model.encoder_heads,
+            "predictor_attention_heads": model.encoder_heads,
+            "predictor_embedding_dim": model.predictor_embed_dim,
+            "predictor_depth": model.predictor_depth,
+            "position_embedding": "fixed 2D sine-cosine",
+            "mlp_ratio": 4,
+            "layer_norm_epsilon": 1e-6,
+            "target_block_count": model.target_block_count,
+            "target_scale_range": list(model.target_scale_range),
+            "target_aspect_ratio_range": list(model.target_aspect_ratio_range),
+            "context_scale_range": list(model.context_scale_range),
+            "context_aspect_ratio_range": [1.0, 1.0],
+            "target_encoder_momentum": [0.996, 1.0],
+        },
+        "pretraining_objective": "smooth L1 between target and predicted embeddings",
+        "pretraining_augmentations": (
+            "random resized crop, scale 0.3-1.0, aspect ratio 0.75-1.333; "
+            "no color, flip, or blur transforms"
+        ),
+    }
 
 
 def _fit_classifier(
@@ -249,9 +322,7 @@ def _context_sensitivity(
 
 
 def _variant_swap_mode(variant: str) -> PairMode | None:
-    if variant == "baseline":
-        return None
-    if variant == "simclr":
+    if variant in ("baseline", "vit-baseline", "simclr", "ijepa"):
         return None
     if variant in (
         "same-hospital",
@@ -440,7 +511,7 @@ def _run_projection_modes(
         )
 
         applied_probe_accuracy: float | None = None
-        if variant != "baseline":
+        if variant not in ("baseline", "vit-baseline"):
             if projection_mode == "none":
                 applied_probe_accuracy = probe_before
             else:
@@ -462,7 +533,7 @@ def _run_projection_modes(
                     if projection is not None and features is not None
                     else 0.0
                 )
-                if variant != "baseline"
+                if variant not in ("baseline", "vit-baseline")
                 else None,
                 "downstream_training_mode": (
                     "fine-tuned" if training_mode == "finetune" else "frozen-encoder-linear-head"
@@ -641,7 +712,7 @@ def run_variant(
     config: ExperimentConfig,
     device: torch.device | None = None,
 ) -> dict[str, Any]:
-    """Train one pretraining family and its projection-control classifiers."""
+    """Train one experiment family and its projection-control classifiers."""
     if variant not in config.variants:
         raise ValueError(f"Variant {variant!r} is not selected in the experiment config.")
     _seed_everything(config.seed)
@@ -653,27 +724,57 @@ def run_variant(
     sampled_hospitals: list[int] | None = None
     probe_before: float | None = None
     training_diagnostics: dict[str, Any] = {}
-    if variant != "baseline":
-        contrastive_model = SimCLRModel().to(device)
-        augmentation_diagnostics = _pretrain_simclr(
-            contrastive_model,
-            splits.train,
-            _variant_swap_mode(variant),
-            config,
-            device,
-        )
-        pretrained_encoder = contrastive_model.encoder
-        checkpoint = config.output_dir / f"{variant}-simclr.pt"
-        checkpoint.parent.mkdir(parents=True, exist_ok=True)
-        torch.save(
-            {
-                "variant": variant,
-                "state_dict": contrastive_model.state_dict(),
-                "seed": config.seed,
-            },
-            checkpoint,
-        )
-        del contrastive_model
+    augmentation_diagnostics: dict[str, Any] = {}
+    if variant == "baseline":
+        pretrained_encoder = None
+        projection_modes = ("finetune",)
+    elif variant == "vit-baseline":
+        pretrained_encoder = IJEPAEncoder().to(device)
+        training_diagnostics = {
+            "pretraining_method": "none; supervised training from random initialization",
+            "encoder_architecture": "ViT-Base/16",
+            "encoder_input_size": pretrained_encoder.image_size,
+            "encoder_patch_size": pretrained_encoder.patch_size,
+        }
+        projection_modes = ("finetune",)
+    else:
+        if variant == "ijepa":
+            ijepa_model = IJEPAModel().to(device)
+            ijepa_diagnostics = _pretrain_ijepa(ijepa_model, splits.train, config, device)
+            pretrained_encoder = ijepa_model.context_encoder
+            checkpoint = config.output_dir / "ijepa.pt"
+            checkpoint.parent.mkdir(parents=True, exist_ok=True)
+            torch.save(
+                {
+                    "variant": variant,
+                    "state_dict": ijepa_model.state_dict(),
+                    "seed": config.seed,
+                    "configuration": ijepa_diagnostics["ijepa_architecture"],
+                },
+                checkpoint,
+            )
+            del ijepa_model
+        else:
+            contrastive_model = SimCLRModel().to(device)
+            augmentation_diagnostics = _pretrain_simclr(
+                contrastive_model,
+                splits.train,
+                _variant_swap_mode(variant),
+                config,
+                device,
+            )
+            pretrained_encoder = contrastive_model.encoder
+            checkpoint = config.output_dir / f"{variant}-simclr.pt"
+            checkpoint.parent.mkdir(parents=True, exist_ok=True)
+            torch.save(
+                {
+                    "variant": variant,
+                    "state_dict": contrastive_model.state_dict(),
+                    "seed": config.seed,
+                },
+                checkpoint,
+            )
+            del contrastive_model
 
         features, sampled_hospitals = _training_features(
             pretrained_encoder, splits.train, config, device
@@ -691,6 +792,8 @@ def run_variant(
         )
         training_diagnostics = {
             **augmentation_diagnostics,
+            **(ijepa_diagnostics if variant == "ijepa" else {}),
+            "pretraining_method": "I-JEPA" if variant == "ijepa" else "SimCLR",
             "hospital_probe_accuracy_before_projection": probe_before,
             "hospital_probe_accuracy_after_hospital_projection": probe_after_hospital,
             "hospital_direction_training_samples": len(probe_train_indices),
@@ -702,18 +805,16 @@ def run_variant(
         }
         projection_modes = (
             ("finetune", "none", "hospital", "random")
-            if variant in (
+            if variant
+            in (
                 "simclr",
+                "ijepa",
                 "cross-hospital",
                 "hospital-diverse",
                 "morphology-matched",
             )
             else ("finetune",)
         )
-    else:
-        pretrained_encoder = None
-        projection_modes = ("finetune",)
-
     return _run_projection_modes(
         variant,
         splits,
@@ -721,9 +822,9 @@ def run_variant(
         device,
         pretrained_encoder,
         hospital_direction,
-        features if variant != "baseline" else None,
-        sampled_hospitals if variant != "baseline" else None,
-        probe_before if variant != "baseline" else None,
+        features,
+        sampled_hospitals,
+        probe_before,
         training_diagnostics,
         projection_modes,
     )

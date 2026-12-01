@@ -7,15 +7,16 @@ import sys
 from collections import Counter
 from itertools import pairwise
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 from xml.etree import ElementTree
 
 import numpy as np
 import pytest
 import torch
-from torch.utils.data import Dataset
+from torch.utils.data import DataLoader, Dataset
 
 import context_swap.data as context_data
+import context_swap.train as context_train
 from context_swap.aggregate import aggregate_results
 from context_swap.analyze import analyze_run
 from context_swap.cli import main as cli_main
@@ -24,6 +25,7 @@ from context_swap.data import (
     CamelyonSplits,
     DonorSampler,
     HospitalImageDataset,
+    IJEPAViewDataset,
     MorphologyMatchedDonorSampler,
     SensitivityDataset,
     SimCLRPairDataset,
@@ -36,7 +38,13 @@ from context_swap.data import (
 )
 from context_swap.losses import nt_xent_loss
 from context_swap.metrics import binary_classification_metrics
-from context_swap.models import BinaryClassifier, ResNet18, SimCLRModel
+from context_swap.models import (
+    BinaryClassifier,
+    IJEPAEncoder,
+    IJEPAModel,
+    ResNet18,
+    SimCLRModel,
+)
 from context_swap.summarize import _comparison_pairs, _resample_slide_clusters, summarize_runs
 from context_swap.train import _hospital_probe_split, resume_simclr_projections, run_experiment
 
@@ -307,7 +315,9 @@ def test_prepare_data_only_does_not_start_training(
 def test_aggregate_results_combines_all_variants(tmp_path: Path) -> None:
     for variant in (
         "baseline",
+        "vit-baseline",
         "simclr",
+        "ijepa",
         "same-hospital",
         "cross-hospital",
         "hospital-diverse",
@@ -340,7 +350,9 @@ def test_aggregate_results_combines_all_variants(tmp_path: Path) -> None:
 
     assert set(combined["experiments"]) == {
         "baseline",
+        "vit-baseline",
         "simclr",
+        "ijepa",
         "simclr-hospital-projected",
         "same-hospital",
         "cross-hospital",
@@ -358,7 +370,9 @@ def test_aggregate_results_combines_all_variants(tmp_path: Path) -> None:
 def test_aggregate_results_marks_incomplete_slurm_chains(tmp_path: Path) -> None:
     selected_variants = (
         "baseline",
+        "vit-baseline",
         "simclr",
+        "ijepa",
         "same-hospital",
         "cross-hospital",
         "hospital-diverse",
@@ -458,6 +472,58 @@ def test_resnet18_emits_512_dimensional_features() -> None:
         features = model(torch.rand(2, 3, 32, 32))
 
     assert features.shape == (2, 512)
+
+
+def test_ijepa_view_dataset_returns_fixed_resolution_crops_from_original_split() -> None:
+    base = HospitalImageDataset(FakeWildsSubset([0], [1]))
+    dataset = IJEPAViewDataset(base)
+
+    image, label, hospital_id = dataset[0]
+
+    assert dataset.base is base
+    assert image.shape == (3, 224, 224)
+    assert label == 1
+    assert hospital_id == 0
+
+
+def test_ijepa_predicts_masked_target_embeddings_and_updates_ema() -> None:
+    model = IJEPAModel(
+        embed_dim=48,
+        depth=1,
+        heads=3,
+        predictor_embed_dim=24,
+        predictor_depth=1,
+    )
+    images = torch.rand(2, 3, 96, 96)
+    target_parameter = next(model.target_encoder.parameters())
+    target_before = target_parameter.detach().clone()
+    context_parameter = next(model.context_encoder.parameters())
+    context_indices, target_indices = model._sample_masks(2, images.device)
+
+    loss = model(images)
+    loss.backward()
+
+    assert torch.isfinite(loss)
+    assert target_indices.shape[:2] == (2, 4)
+    assert target_indices.shape[2] >= 10
+    assert all(
+        set(context.tolist()).isdisjoint(targets.flatten().tolist())
+        for context, targets in zip(context_indices, target_indices, strict=True)
+    )
+    assert all(
+        torch.unique(block // 14).numel() * torch.unique(block % 14).numel()
+        == len(block)
+        for sample in target_indices
+        for block in sample
+    )
+    assert context_parameter.grad is not None
+    assert all(parameter.grad is None for parameter in model.target_encoder.parameters())
+    with torch.no_grad():
+        context_parameter.add_(1)
+    expected = target_before * 0.5 + context_parameter * 0.5
+    model.update_target_encoder(momentum=0.5)
+
+    assert torch.allclose(target_parameter, expected)
 
 
 def test_binary_classifier_projection_removes_direction_component() -> None:
@@ -646,6 +712,98 @@ def test_morphology_matched_experiment_runs_and_saves_predictions(tmp_path: Path
     assert "morphology-matched-hospital-projected" in results["experiments"]
     assert (tmp_path / "morphology-matched-validation-predictions.npz").is_file()
     assert (tmp_path / "morphology-matched-hospital-projected-test-predictions.npz").is_file()
+
+
+def test_ijepa_tumor_experiment_runs_and_saves_artifacts(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    splits = CamelyonSplits(
+        train=HospitalImageDataset(
+            FakeWildsSubset([0, 0, 3, 3, 4, 4], [0, 1, 0, 1, 0, 1])
+        ),
+        validation=HospitalImageDataset(FakeWildsSubset([1, 1], [0, 1])),
+        test=HospitalImageDataset(FakeWildsSubset([2, 2], [0, 1])),
+    )
+    config = ExperimentConfig(
+        output_dir=tmp_path,
+        variants=("ijepa",),
+        pretrain_epochs=1,
+        classifier_epochs=1,
+        batch_size=6,
+        num_workers=0,
+        sensitivity_samples=1,
+        sensitivity_contexts=1,
+        device="cpu",
+    )
+    monkeypatch.setattr(
+        "context_swap.train.IJEPAModel",
+        lambda: IJEPAModel(
+            embed_dim=48,
+            depth=1,
+            heads=3,
+            predictor_embed_dim=24,
+            predictor_depth=1,
+            target_block_count=2,
+        ),
+    )
+    observed_datasets: list[IJEPAViewDataset] = []
+    real_loader = context_train._loader
+
+    def observe_first_loader(
+        dataset: Dataset, *args: Any, **kwargs: Any
+    ) -> DataLoader:
+        if isinstance(dataset, IJEPAViewDataset) and not observed_datasets:
+            observed_datasets.append(dataset)
+        return real_loader(dataset, *args, **kwargs)
+
+    monkeypatch.setattr(context_train, "_loader", observe_first_loader)
+
+    results = run_experiment(splits, config)
+
+    assert observed_datasets
+    assert observed_datasets[0].base is splits.train
+    assert observed_datasets[0][0][0].shape == (3, 224, 224)
+    assert "ijepa-hospital-projected" in results["experiments"]
+    assert (tmp_path / "ijepa.pt").is_file()
+    assert (tmp_path / "ijepa-validation-predictions.npz").is_file()
+    assert (tmp_path / "ijepa-hospital-projected-test-predictions.npz").is_file()
+
+
+def test_vit_baseline_uses_supervised_random_initialization(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    splits = CamelyonSplits(
+        train=HospitalImageDataset(
+            FakeWildsSubset([0, 0, 3, 3, 4, 4], [0, 1, 0, 1, 0, 1])
+        ),
+        validation=HospitalImageDataset(FakeWildsSubset([1, 1], [0, 1])),
+        test=HospitalImageDataset(FakeWildsSubset([2, 2], [0, 1])),
+    )
+    config = ExperimentConfig(
+        output_dir=tmp_path,
+        variants=("vit-baseline",),
+        pretrain_epochs=1,
+        classifier_epochs=1,
+        batch_size=6,
+        num_workers=0,
+        sensitivity_samples=1,
+        sensitivity_contexts=1,
+        device="cpu",
+    )
+    monkeypatch.setattr(
+        "context_swap.train.IJEPAEncoder",
+        lambda: IJEPAEncoder(embed_dim=48, depth=1, heads=3),
+    )
+
+    results = run_experiment(splits, config)
+
+    diagnostics = results["experiments"]["vit-baseline"]["training_diagnostics"]
+    assert diagnostics["pretraining_method"].startswith("none;")
+    assert diagnostics["encoder_architecture"] == "ViT-Base/16"
+    assert diagnostics["encoder_patch_size"] == 16
+    assert (tmp_path / "vit-baseline-classifier.pt").is_file()
 
 
 def test_sensitivity_dataset_uses_only_training_donors() -> None:
@@ -910,6 +1068,11 @@ def test_comparison_pairs_allow_projection_analysis_without_baseline() -> None:
     ) == [
         ("simclr-frozen", "simclr-hospital-projected"),
         ("simclr-frozen", "simclr-random-projected"),
+    ]
+    assert _comparison_pairs({"baseline", "vit-baseline", "ijepa"}) == [
+        ("baseline", "ijepa"),
+        ("baseline", "vit-baseline"),
+        ("vit-baseline", "ijepa"),
     ]
 
 

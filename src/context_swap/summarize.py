@@ -155,6 +155,8 @@ def _comparison_pairs(experiment_names: set[str]) -> list[tuple[str, str]]:
         if "baseline" in experiment_names
         else []
     )
+    if {"vit-baseline", "ijepa"} <= experiment_names:
+        pairs.append(("vit-baseline", "ijepa"))
     for comparison in sorted(experiment_names):
         suffix = "-hospital-projected"
         if comparison.endswith(suffix):

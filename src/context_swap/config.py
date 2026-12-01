@@ -5,7 +5,9 @@ from pathlib import Path
 
 VARIANTS = (
     "baseline",
+    "vit-baseline",
     "simclr",
+    "ijepa",
     "same-hospital",
     "cross-hospital",
     "hospital-diverse",

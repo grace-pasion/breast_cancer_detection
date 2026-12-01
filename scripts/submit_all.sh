@@ -6,7 +6,7 @@ PROJECT_ROOT="/home/gpasion0/breast-cancer"
 EXPERIMENT_ROOT="/home/gpasion0/nobackup/archive/context-swap"
 RUN_NAME="${1:-context-swap-$(date +%Y%m%d-%H%M%S)}"
 SEED="${2:-42}"
-VARIANTS=(baseline simclr same-hospital cross-hospital hospital-diverse morphology-matched)
+VARIANTS=(baseline vit-baseline simclr ijepa same-hospital cross-hospital hospital-diverse morphology-matched)
 DATASET_DIR="${EXPERIMENT_ROOT}/data/camelyon17_v1.0"
 RUN_DIR="${EXPERIMENT_ROOT}/runs/${RUN_NAME}"
 

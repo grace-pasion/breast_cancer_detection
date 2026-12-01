@@ -16,6 +16,7 @@ SwapMode = Literal["same-hospital", "cross-hospital", "any"]
 PairMode = SwapMode | Literal["hospital-diverse", "morphology-matched"]
 IMAGE_SIZE = 96
 CENTER_SIZE = 32
+IJEPA_IMAGE_SIZE = 224
 
 
 def image_to_tensor(image: object) -> torch.Tensor:
@@ -537,6 +538,52 @@ class LabeledViewDataset(Dataset[tuple[torch.Tensor, int, int]]):
         if self.augment:
             image = augment_image(image)
         return image, label, hospital_id
+
+
+class IJEPAViewDataset(Dataset[tuple[torch.Tensor, int, int]]):
+    """Paper-style random-resized-crop views without color or flip augmentation."""
+
+    def __init__(
+        self,
+        base: HospitalImageDataset,
+        crop_scale: tuple[float, float] = (0.3, 1.0),
+        aspect_ratio: tuple[float, float] = (0.75, 4 / 3),
+    ) -> None:
+        self.base = base
+        self.crop_scale = crop_scale
+        self.aspect_ratio = aspect_ratio
+
+    def __len__(self) -> int:
+        return len(self.base)
+
+    def __getitem__(self, index: int) -> tuple[torch.Tensor, int, int]:
+        image, label, hospital_id = self.base[index]
+        height, width = image.shape[-2:]
+        area = height * width
+        crop_height = crop_width = min(height, width)
+        top = (height - crop_height) // 2
+        left = (width - crop_width) // 2
+        for _ in range(10):
+            target_area = area * random.uniform(*self.crop_scale)
+            ratio = math.exp(
+                random.uniform(math.log(self.aspect_ratio[0]), math.log(self.aspect_ratio[1]))
+            )
+            proposed_width = round(math.sqrt(target_area * ratio))
+            proposed_height = round(math.sqrt(target_area / ratio))
+            if 0 < proposed_height <= height and 0 < proposed_width <= width:
+                crop_height, crop_width = proposed_height, proposed_width
+                top = random.randint(0, height - crop_height)
+                left = random.randint(0, width - crop_width)
+                break
+        crop = image[:, top : top + crop_height, left : left + crop_width]
+        image_view = F.interpolate(
+            crop.unsqueeze(0),
+            size=(IJEPA_IMAGE_SIZE, IJEPA_IMAGE_SIZE),
+            mode="bilinear",
+            align_corners=False,
+            antialias=True,
+        ).squeeze(0)
+        return image_view, label, hospital_id
 
 
 class SimCLRPairDataset(Dataset[tuple[torch.Tensor, torch.Tensor, int, int]]):

@@ -26,28 +26,59 @@ diagnostic tool**.
 
 ## Experiments
 
-The default run trains six pretraining families:
+The default run trains eight tumor-classification families:
 
 1. **`baseline`** — ResNet-18 trained from scratch with tumor labels.
-2. **`simclr`** — ordinary SimCLR pretraining, then supervised tumor training.
-3. **`same-hospital`** — SimCLR positives pair an image with one whose outer
+2. **`vit-baseline`** — the same ViT-Base/16 encoder used by I-JEPA, randomly
+   initialized and trained directly with tumor labels. This capacity-matched
+   control helps separate the value of I-JEPA pretraining from the backbone.
+3. **`simclr`** — ordinary SimCLR pretraining, then supervised tumor training.
+4. **`ijepa`** — I-JEPA pretraining on Camelyon17 training images, followed by
+   supervised tumor training. It never uses context swaps, donor images, tumor
+   labels, or hospital IDs during pretraining. The encoder is ViT-Base/16:
+   224 × 224 inputs, 16 × 16 patches, 768-dimensional tokens, 12 transformer
+   blocks, and 12 attention heads. The predictor uses 384-dimensional tokens
+   and 12 blocks. Both use pre-normalized transformer blocks, GELU MLPs,
+   fixed 2D sine-cosine positions, and LayerNorm. Four target blocks are
+   sampled per image (target scale 0.15–0.20, aspect ratio 0.75–1.5); target
+   blocks may overlap. Context tokens are gathered without target tokens, and
+   the predictor combines these context embeddings with learned target mask
+   tokens and target positions. Its predictions are trained against normalized
+   full-view target-encoder embeddings with smooth-L1 loss. The target encoder
+   is EMA-updated with momentum scheduled from 0.996 to 1.0. Pretraining uses
+   context blocks at scale 0.85–1.0 and random resized crops (scale 0.3–1.0,
+   aspect ratio 0.75–1.33), then ImageNet normalization; there is no color
+   jitter, blur, or horizontal flip. The same official WILDS
+   train/validation/test splits and downstream classifier/evaluation protocol
+   are used for I-JEPA, the ViT control, and the other families.
+5. **`same-hospital`** — SimCLR positives pair an image with one whose outer
    ring comes from a different image in the same training hospital.
-4. **`cross-hospital`** — SimCLR positives pair an image with one whose outer
+6. **`cross-hospital`** — SimCLR positives pair an image with one whose outer
    ring comes from a different training hospital.
-5. **`hospital-diverse`** — both positive views preserve the same center, but
+7. **`hospital-diverse`** — both positive views preserve the same center, but
    use rings from two distinct training hospitals, neither the source hospital.
-6. **`morphology-matched`** — pair the original view with a context-swapped
+8. **`morphology-matched`** — pair the original view with a context-swapped
    view whose ring donor comes from a different training hospital and has
    similar coarse 4 × 4 tissue occupancy in its ring. Matching is label-free
    and uses a seeded, training-only candidate pool; it is a coarse occupancy
    proxy, not a validated histomorphology representation.
 
-For `simclr`, `cross-hospital`, `hospital-diverse`, and `morphology-matched`,
-the run also compares
+The I-JEPA architecture follows the paper's joint-embedding, context/target
+encoder, predictor, masking, and EMA design, but this is not an exact
+reproduction of the paper's ImageNet-scale ViT-H/14 experiment or its full
+training schedule. ViT-Base/16 is used to make the Camelyon comparison more
+practical. The default experiment settings (50 pretraining epochs, 20
+classifier epochs, batch size 128, and learning rate 3e-4) are shared with the
+other project runs, rather than claiming the paper's ImageNet training
+schedule.
+
+For `simclr`, `ijepa`, `cross-hospital`, `hospital-diverse`, and
+`morphology-matched`, the run also compares
 frozen-encoder tumor heads with no projection, a training-derived
 hospital-direction projection, and a random-direction projection. The standard
 fine-tuned classifier is retained as a reference. Direction estimation and
-hospital probes use training features only.
+hospital probes use training features only. The run summary also reports the
+direct paired `ijepa` versus `vit-baseline` comparison when both are included.
 
 Each Camelyon17 image is 96 × 96 pixels. A context swap copies the original
 image's center 32 × 32 pixels exactly and replaces every pixel outside that
@@ -61,8 +92,9 @@ validation, and hospital 2 for test. No random image-level split is made.
 The separate WILDS `id_val` split (33,560 patches from the training hospitals)
 is intentionally unused; validation is the held-out-hospital `val` split.
 Tumor labels are used only during classifier training. SimCLR pretraining uses
-image pairs, not tumor labels; hospital IDs are used for training-only donor
-selection and hospital-direction analysis. Cross-hospital donor hospitals are
+image pairs and I-JEPA predicts masked target embeddings, neither using tumor
+labels. Hospital IDs are used for training-only donor selection and
+hospital-direction analysis. Cross-hospital donor hospitals are
 sampled uniformly, not in proportion to hospital dataset size. Context-
 sensitivity donors are stratified evenly across training hospitals. Results
 report AUROC, average precision (AUPRC), and Brier score on validation and
@@ -187,16 +219,16 @@ The output directory contains:
   IDs, hospital IDs, slide IDs, labels, and tumor probabilities for paired
   analysis.
 - `<variant>-simclr.pt` — SimCLR encoder and projection-head checkpoint for
-  pretrained variants.
+  SimCLR variants; `ijepa.pt` contains the I-JEPA encoders and predictor.
 - `<variant>-classifier.pt` — fine-tuned classifier checkpoint.
 - `<variant>-frozen-classifier.pt` and
   `<variant>-{hospital,random}-projected-classifier.pt` — frozen-encoder
-  projection-comparison heads for SimCLR families.
+  projection-comparison heads for selected pretrained families.
 
 ## Slurm training
 
 The Slurm scripts request one generic GPU from the `cs3` partition per
-pretraining family, allow up to one day per job, run the six families in an
+experiment family, allow up to one day per job, run the eight families in an
 `afterok` chain, use the staged no-backup
 dataset, and disable network access. Each variant writes to its own directory;
 an `afterok` CPU job then aggregates their metrics into
