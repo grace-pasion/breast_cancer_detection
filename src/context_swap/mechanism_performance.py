@@ -75,7 +75,7 @@ def _read_pairs(path: Path) -> tuple[str, dict[str, dict[str, Any]]]:
         ):
             raise ValueError(f"Inconsistent original predictions for sample {sample_id} in {path}.")
         original_by_sample[sample_id] = original_probability
-        pairs[key] = {
+        pair = {
             "sample_id": sample_id,
             "slide_id": metadata[0],
             "source_hospital": metadata[1],
@@ -85,6 +85,16 @@ def _read_pairs(path: Path) -> tuple[str, dict[str, dict[str, Any]]]:
             "original_probability": original_probability,
             "swapped_probability": swapped_probability,
         }
+        for field in (
+            "absolute_probability_change",
+            "feature_displacement_l2",
+            "feature_cosine_distance",
+            "hospital_direction_alignment",
+            "random_direction_alignment",
+        ):
+            value = row.get(field, "")
+            pair[field] = float(value) if value != "" else None
+        pairs[key] = pair
 
     return variant, {
         "pairs": pairs,
@@ -114,6 +124,14 @@ def _conditions(pairs: dict[str, dict[str, Any]]) -> dict[str, list[dict[str, An
         for hospital_id, rows in sorted(by_donor_hospital.items())
     }
     conditions["swapped_all_donors"] = list(pairs.values())
+    source_hospitals = {row["source_hospital"] for row in pairs.values()}
+    if len(source_hospitals) == 1:
+        source_hospital = next(iter(source_hospitals))
+        cross_hospital_rows = [
+            row for row in pairs.values() if row["donor_hospital"] != source_hospital
+        ]
+        if source_hospital in by_donor_hospital and cross_hospital_rows:
+            conditions["swapped_cross_hospital_donors"] = cross_hospital_rows
     return conditions
 
 
@@ -310,6 +328,74 @@ def _write_analysis(
                             **_summarize_metric(estimate, delta, bootstrap_replicates),
                         }
                     )
+
+            source_hospitals = {
+                hospital_id for _, hospital_id, _ in model_data[simclr_name]["samples"].values()
+            }
+            if (
+                simclr_name == "simclr-frozen"
+                and cross_hospital_name == "cross-hospital-frozen"
+                and len(source_hospitals) == 1
+            ):
+                same_hospital_condition = f"donor_hospital_{next(iter(source_hospitals))}"
+                interaction_conditions = ("swapped_cross_hospital_donors", same_hospital_condition)
+                if all(
+                    condition in model_data[simclr_name]["conditions"]
+                    and condition in model_data[cross_hospital_name]["conditions"]
+                    for condition in interaction_conditions
+                ):
+                    cross_condition, same_condition = interaction_conditions
+                    for metric in METRICS:
+                        delta = []
+                        for cross_result, simclr_result in zip(
+                            bootstrap_values[cross_hospital_name],
+                            bootstrap_values[simclr_name],
+                            strict=True,
+                        ):
+                            values = (
+                                cross_result[cross_condition][metric],
+                                cross_result[same_condition][metric],
+                                simclr_result[cross_condition][metric],
+                                simclr_result[same_condition][metric],
+                            )
+                            if not all(value is not None for value in values):
+                                delta.append(None)
+                            else:
+                                numeric_values = [float(value) for value in values]
+                                cross_origin_change = numeric_values[0] - numeric_values[1]
+                                simclr_origin_change = numeric_values[2] - numeric_values[3]
+                                delta.append(cross_origin_change - simclr_origin_change)
+                        point_values_for_interaction = (
+                            point_values[cross_hospital_name][cross_condition][metric],
+                            point_values[cross_hospital_name][same_condition][metric],
+                            point_values[simclr_name][cross_condition][metric],
+                            point_values[simclr_name][same_condition][metric],
+                        )
+                        if all(value is not None for value in point_values_for_interaction):
+                            numeric_point_values = [
+                                float(value) for value in point_values_for_interaction
+                            ]
+                            estimate = (
+                                numeric_point_values[0]
+                                - numeric_point_values[1]
+                                - numeric_point_values[2]
+                                + numeric_point_values[3]
+                            )
+                        else:
+                            estimate = None
+                        writer.writerow(
+                            {
+                                "contrast": "pretraining_x_donor_origin_interaction",
+                                "reference_condition": (
+                                    f"{simclr_name}:cross_hospital_minus_same_hospital"
+                                ),
+                                "comparison_condition": (
+                                    f"{cross_hospital_name}:cross_hospital_minus_same_hospital"
+                                ),
+                                "metric": metric,
+                                **_summarize_metric(estimate, delta, bootstrap_replicates),
+                            }
+                        )
 
     metadata = {
         "variants": model_names,
