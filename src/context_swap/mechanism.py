@@ -15,7 +15,7 @@ from torch.nn import functional as F
 from context_swap.config import ExperimentConfig
 from context_swap.data import CamelyonSplits, load_camelyon17, swap_context
 from context_swap.generalization import build_hospital_fold
-from context_swap.models import BinaryClassifier
+from context_swap.models import BinaryClassifier, load_binary_classifier_checkpoint
 from context_swap.train import (
     _hospital_direction,
     _hospital_probe_split,
@@ -117,9 +117,7 @@ def _direction_alignment(displacement: torch.Tensor, direction: torch.Tensor) ->
 
 
 def _load_checkpoint_model(checkpoint: dict[str, Any], device: torch.device) -> BinaryClassifier:
-    state = checkpoint["state_dict"]
-    model = BinaryClassifier(hospital_direction=state.get("hospital_direction"))
-    model.load_state_dict(state, strict=True)
+    model = load_binary_classifier_checkpoint(checkpoint)
     model.to(device)
     model.eval()
     return model

@@ -168,6 +168,11 @@ def _comparison_pairs(experiment_names: set[str]) -> list[tuple[str, str]]:
             reference = f"{comparison[: -len(suffix)]}-frozen"
             if reference in experiment_names:
                 pairs.append((reference, comparison))
+        suffix = "-hospital-added"
+        if comparison.endswith(suffix):
+            reference = f"{comparison[: -len(suffix)]}-frozen"
+            if reference in experiment_names:
+                pairs.append((reference, comparison))
     return pairs
 
 

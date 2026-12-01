@@ -3,7 +3,7 @@ from __future__ import annotations
 import csv
 import json
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 from xml.etree import ElementTree
 
 import pytest
@@ -66,7 +66,17 @@ def test_dose_response_writes_aligned_metrics_predictions_and_figure(
         },
         checkpoint_dir / "baseline-classifier.pt",
     )
-    monkeypatch.setattr(dose_response, "BinaryClassifier", _TinyClassifier)
+    def load_tiny_checkpoint(checkpoint: dict[str, Any]) -> _TinyClassifier:
+        state = checkpoint["state_dict"]
+        model = _TinyClassifier(state.get("hospital_direction"))
+        model.load_state_dict(state, strict=True)
+        return model
+
+    monkeypatch.setattr(
+        dose_response,
+        "load_binary_classifier_checkpoint",
+        load_tiny_checkpoint,
+    )
     monkeypatch.setattr(dose_response, "load_camelyon17", lambda *_args, **_kwargs: splits)
     output_dir = tmp_path / "dose-response"
 

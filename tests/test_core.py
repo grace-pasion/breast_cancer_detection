@@ -44,6 +44,7 @@ from context_swap.models import (
     IJEPAModel,
     ResNet18,
     SimCLRModel,
+    load_binary_classifier_checkpoint,
 )
 from context_swap.summarize import _comparison_pairs, _resample_slide_clusters, summarize_runs
 from context_swap.train import _hospital_probe_split, resume_simclr_projections, run_experiment
@@ -537,6 +538,22 @@ def test_binary_classifier_projection_removes_direction_component() -> None:
     assert direction is not None
     assert torch.allclose(features @ direction, torch.zeros(2), atol=1e-5)
 
+    additive_model = BinaryClassifier(
+        hospital_direction=torch.ones(512),
+        hospital_direction_scale=1.0,
+    ).eval()
+    restored_model = load_binary_classifier_checkpoint(
+        {
+            "state_dict": additive_model.state_dict(),
+            "hospital_direction_scale": 1.0,
+        }
+    ).eval()
+    with torch.inference_mode():
+        assert torch.equal(
+            restored_model.forward_features(images),
+            additive_model.forward_features(images),
+        )
+
 
 def test_baseline_experiment_writes_metrics_and_checkpoints(tmp_path: Path) -> None:
     splits = CamelyonSplits(
@@ -594,6 +611,7 @@ def test_context_swap_experiment_pretrains_and_saves_checkpoints(tmp_path: Path)
     assert results["experiments"]["cross-hospital"]["test"]["auprc"] is not None
     assert "cross-hospital-hospital-projected" in results["experiments"]
     assert "cross-hospital-random-projected" in results["experiments"]
+    assert "cross-hospital-hospital-added" in results["experiments"]
     diagnostics = results["experiments"]["cross-hospital-hospital-projected"][
         "training_diagnostics"
     ]
@@ -607,6 +625,66 @@ def test_context_swap_experiment_pretrains_and_saves_checkpoints(tmp_path: Path)
     assert (tmp_path / "cross-hospital-classifier.pt").is_file()
     assert (tmp_path / "cross-hospital-hospital-projected-classifier.pt").is_file()
     assert (tmp_path / "cross-hospital-random-projected-classifier.pt").is_file()
+    added_checkpoint = torch.load(
+        tmp_path / "cross-hospital-hospital-added-classifier.pt",
+        map_location="cpu",
+        weights_only=True,
+    )
+    assert added_checkpoint["hospital_direction_scale"] == 1.0
+
+
+def test_classifier_can_add_the_per_example_hospital_direction_component() -> None:
+    class IdentityEncoder(torch.nn.Module):
+        output_dim = 2
+
+        def forward(self, features: torch.Tensor) -> torch.Tensor:
+            return features
+
+    direction = torch.tensor([1.0, 0.0])
+    features = torch.tensor([[2.0, 3.0], [-4.0, 5.0]])
+    classifier = BinaryClassifier(
+        encoder=IdentityEncoder(),
+        hospital_direction=direction,
+        hospital_direction_scale=1.0,
+    )
+
+    assert torch.equal(
+        classifier.forward_features(features),
+        torch.tensor([[4.0, 3.0], [-8.0, 5.0]]),
+    )
+
+
+def test_resume_hospital_addition_uses_saved_encoder_and_writes_results(
+    tmp_path: Path,
+) -> None:
+    splits = CamelyonSplits(
+        train=HospitalImageDataset(FakeWildsSubset([0, 0, 3, 3], [0, 1, 0, 1])),
+        validation=HospitalImageDataset(FakeWildsSubset([1, 1], [0, 1])),
+        test=HospitalImageDataset(FakeWildsSubset([2, 2], [0, 1])),
+    )
+    config = ExperimentConfig(
+        output_dir=tmp_path / "addition",
+        variants=("simclr",),
+        pretrain_epochs=1,
+        classifier_epochs=1,
+        batch_size=4,
+        num_workers=0,
+        sensitivity_samples=1,
+        sensitivity_contexts=1,
+        device="cpu",
+    )
+    checkpoint_path = tmp_path / "simclr-simclr.pt"
+    model = SimCLRModel()
+    torch.save(
+        {"variant": "simclr", "state_dict": model.state_dict(), "seed": config.seed},
+        checkpoint_path,
+    )
+
+    results = context_train.resume_hospital_addition(splits, config, checkpoint_path)
+
+    assert set(results["experiments"]) == {"simclr-hospital-added"}
+    assert (config.output_dir / "results.json").is_file()
+    assert (config.output_dir / "simclr-hospital-added-classifier.pt").is_file()
 
 
 def test_resume_simclr_projections_reuses_checkpoint_and_completed_outputs(
@@ -1068,6 +1146,9 @@ def test_comparison_pairs_allow_projection_analysis_without_baseline() -> None:
     ) == [
         ("simclr-frozen", "simclr-hospital-projected"),
         ("simclr-frozen", "simclr-random-projected"),
+    ]
+    assert _comparison_pairs({"simclr-frozen", "simclr-hospital-added"}) == [
+        ("simclr-frozen", "simclr-hospital-added")
     ]
     assert _comparison_pairs({"baseline", "vit-baseline", "ijepa"}) == [
         ("baseline", "ijepa"),

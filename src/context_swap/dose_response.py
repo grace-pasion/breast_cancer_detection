@@ -25,7 +25,7 @@ from context_swap.data import (
 )
 from context_swap.generalization import build_hospital_fold
 from context_swap.metrics import binary_classification_metrics
-from context_swap.models import BinaryClassifier
+from context_swap.models import BinaryClassifier, load_binary_classifier_checkpoint
 
 DonorMode = Literal["random", "morphology-matched"]
 DEFAULT_DOSES = (0.0, 0.25, 0.5, 0.75, 1.0)
@@ -563,9 +563,7 @@ def run_dose_response(
 
     try:
         for variant, checkpoint_path, checkpoint in checkpoints:
-            state = checkpoint["state_dict"]
-            model = BinaryClassifier(hospital_direction=state.get("hospital_direction"))
-            model.load_state_dict(state, strict=True)
+            model = load_binary_classifier_checkpoint(checkpoint)
             model.to(device)
             for split_name in split_names:
                 source = source_splits[split_name]

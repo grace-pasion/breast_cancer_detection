@@ -13,6 +13,7 @@ diagnostic tool**.
 ## Contents
 
 - [Experiments](#experiments)
+- [RePe-style hospital-direction projection](#repe-style-hospital-direction-projection)
 - [Repository map](#repository-map)
 - [Setup](#setup)
 - [Prepare data on the CPU node](#prepare-data-on-the-cpu-node)
@@ -79,6 +80,48 @@ hospital-direction projection, and a random-direction projection. The standard
 fine-tuned classifier is retained as a reference. Direction estimation and
 hospital probes use training features only. The run summary also reports the
 direct paired `ijepa` versus `vit-baseline` comparison when both are included.
+
+### RePe-style hospital-direction projection
+
+This is inspired by representation engineering (RePe), but is not a
+reproduction of the cited, primarily LLM-focused method. For the seed-42
+official WILDS split, frozen encoders produced up to 512 features per training
+hospital (hospitals 0, 3, and 4). The hospital centroids were centered, and
+the leading right singular vector defined a single hospital-discriminative
+direction `d`. The method removes that component from each feature:
+
+`z_projected = z - (z · d)d`
+
+A frozen linear tumor head was trained on the projected features. Controls
+were a frozen head with no projection and one with an equally sized, seeded
+random direction removed. The direction was estimated from training data
+only; the held-out portion of training features was used for the hospital
+probe diagnostic.
+
+The additive follow-up boosts each example's existing component along `d`:
+
+`z_added = z + (z · d)d`
+
+This doubles that per-example component; it does not add the same constant
+vector to every feature. The encoder remains frozen and a new linear tumor
+head is fitted on the transformed training features.
+
+| Encoder / condition | Training-only hospital-probe accuracy | Validation AUROC | Test AUROC |
+| --- | ---: | ---: | ---: |
+| SimCLR, frozen head | 85.3% | 0.8802 | 0.8326 |
+| SimCLR, hospital direction removed | 85.3% → 73.5% | 0.8807 | 0.8332 |
+| SimCLR, random direction removed | 85.3% → 85.0% | 0.8801 | 0.8314 |
+| Cross-hospital SimCLR, frozen head | 71.6% | 0.7821 | 0.7045 |
+| Cross-hospital SimCLR, hospital direction removed | 71.6% → 48.4% | 0.7819 | 0.7026 |
+| Cross-hospital SimCLR, random direction removed | 71.6% → 71.6% | 0.7821 | 0.7044 |
+
+Thus, projection reduced the training-only probe's ability to identify
+hospitals, but did not meaningfully improve tumor AUROC in these runs. The
+primary validation AUROC difference-in-differences, comparing cross-hospital
+and ordinary SimCLR projection effects, was -0.00061 (95% slide-cluster
+bootstrap interval: -0.00122 to 0.00054). This interval includes zero. These
+are single-seed results; the bootstrap reflects slide-sampling uncertainty
+within the run, not variation across seeds or hospitals.
 
 Each Camelyon17 image is 96 × 96 pixels. A context swap copies the original
 image's center 32 × 32 pixels exactly and replaces every pixel outside that

@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import math
 import random
+from collections.abc import Mapping
 from copy import deepcopy
+from typing import Any
 
 import torch
 from torch import nn
@@ -392,9 +394,11 @@ class BinaryClassifier(nn.Module):
         self,
         encoder: ResNet18 | IJEPAEncoder | None = None,
         hospital_direction: torch.Tensor | None = None,
+        hospital_direction_scale: float = -1.0,
     ) -> None:
         super().__init__()
         self.encoder = encoder or ResNet18()
+        self.hospital_direction_scale = hospital_direction_scale
         if hospital_direction is not None:
             if hospital_direction.shape != (self.encoder.output_dim,):
                 raise ValueError(
@@ -408,10 +412,25 @@ class BinaryClassifier(nn.Module):
     def forward_features(self, images: torch.Tensor) -> torch.Tensor:
         features = self.encoder(images)
         if self.hospital_direction is not None:
-            features = features - (features @ self.hospital_direction[:, None]) * (
+            features = features + self.hospital_direction_scale * (
+                features @ self.hospital_direction[:, None]
+            ) * (
                 self.hospital_direction[None, :]
             )
         return features
 
     def forward(self, images: torch.Tensor) -> torch.Tensor:
         return self.head(self.forward_features(images)).squeeze(1)
+
+
+def load_binary_classifier_checkpoint(checkpoint: Mapping[str, Any]) -> BinaryClassifier:
+    state = checkpoint["state_dict"]
+    direction_scale = checkpoint.get("hospital_direction_scale")
+    model = BinaryClassifier(
+        hospital_direction=state.get("hospital_direction"),
+        hospital_direction_scale=(
+            direction_scale if direction_scale is not None else -1.0
+        ),
+    )
+    model.load_state_dict(state, strict=True)
+    return model

@@ -5,7 +5,11 @@ from pathlib import Path
 
 from context_swap.config import VARIANTS, ExperimentConfig
 from context_swap.data import load_camelyon17
-from context_swap.train import resume_simclr_projections, run_experiment
+from context_swap.train import (
+    resume_hospital_addition,
+    resume_simclr_projections,
+    run_experiment,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -55,6 +59,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="SimCLR stdout log containing the already completed fine-tuned and frozen results.",
     )
+    parser.add_argument(
+        "--resume-hospital-addition-checkpoint",
+        type=Path,
+        help="Train a hospital-component-boosted classifier from a saved SimCLR-family checkpoint.",
+    )
     return parser
 
 
@@ -83,8 +92,12 @@ def main() -> None:
         f"validation={len(splits.validation):,}, test={len(splits.test):,}"
     )
     if args.prepare_data_only:
-        if args.resume_simclr_checkpoint is not None or args.prior_training_log is not None:
-            parser.error("SimCLR recovery cannot be combined with --prepare-data-only.")
+        if (
+            args.resume_simclr_checkpoint is not None
+            or args.prior_training_log is not None
+            or args.resume_hospital_addition_checkpoint is not None
+        ):
+            parser.error("Checkpoint recovery cannot be combined with --prepare-data-only.")
         for split_name, split in (
             ("train", splits.train),
             ("validation", splits.validation),
@@ -100,11 +113,26 @@ def main() -> None:
     if (args.resume_simclr_checkpoint is None) != (args.prior_training_log is None):
         parser.error("--resume-simclr-checkpoint and --prior-training-log must be used together.")
     if args.resume_simclr_checkpoint is not None and args.prior_training_log is not None:
+        if args.resume_hospital_addition_checkpoint is not None:
+            parser.error("SimCLR projection recovery and hospital addition cannot be combined.")
         results = resume_simclr_projections(
             splits,
             config,
             args.resume_simclr_checkpoint,
             args.prior_training_log,
+        )
+        print(f"\nSaved metrics to {config.output_dir / 'results.json'}")
+        print(f"Completed variants: {', '.join(results['experiments'])}")
+        return
+    if args.resume_hospital_addition_checkpoint is not None:
+        if args.resume_simclr_checkpoint is not None or args.prior_training_log is not None:
+            parser.error("Hospital addition cannot be combined with SimCLR projection recovery.")
+        if len(config.variants) != 1:
+            parser.error("Hospital addition recovery requires exactly one --variants entry.")
+        results = resume_hospital_addition(
+            splits,
+            config,
+            args.resume_hospital_addition_checkpoint,
         )
         print(f"\nSaved metrics to {config.output_dir / 'results.json'}")
         print(f"Completed variants: {', '.join(results['experiments'])}")

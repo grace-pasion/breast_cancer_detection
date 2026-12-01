@@ -3,7 +3,7 @@ from __future__ import annotations
 import csv
 import json
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
 import pytest
 import torch
@@ -73,7 +73,17 @@ def test_context_mechanism_writes_paired_validation_and_donor_hospital_results(
         checkpoint_dir / f"{variant}-classifier.pt",
     )
     monkeypatch.setattr(mechanism, "load_camelyon17", lambda *_args, **_kwargs: splits)
-    monkeypatch.setattr(mechanism, "BinaryClassifier", _TinyClassifier)
+    def load_tiny_checkpoint(checkpoint: dict[str, Any]) -> _TinyClassifier:
+        state = checkpoint["state_dict"]
+        model = _TinyClassifier(state.get("hospital_direction"))
+        model.load_state_dict(state, strict=True)
+        return model
+
+    monkeypatch.setattr(
+        mechanism,
+        "load_binary_classifier_checkpoint",
+        load_tiny_checkpoint,
+    )
     output_dir = tmp_path / "mechanism"
 
     metadata = mechanism.run_context_mechanism(

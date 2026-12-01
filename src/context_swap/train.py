@@ -440,7 +440,7 @@ def _hospital_probe_accuracy(
 def _projection_vector(mode: str, hospital_direction: torch.Tensor, seed: int) -> torch.Tensor | None:
     if mode == "none":
         return None
-    if mode == "hospital":
+    if mode in ("hospital", "hospital-added"):
         return hospital_direction
     if mode == "random":
         generator = torch.Generator().manual_seed(seed)
@@ -452,6 +452,11 @@ def _projection_vector(mode: str, hospital_direction: torch.Tensor, seed: int) -
 def _project_features(features: torch.Tensor, direction: torch.Tensor) -> torch.Tensor:
     direction = F.normalize(direction, dim=0)
     return features - (features @ direction[:, None]) * direction[None, :]
+
+
+def _add_direction_component(features: torch.Tensor, direction: torch.Tensor) -> torch.Tensor:
+    direction = F.normalize(direction, dim=0)
+    return features + (features @ direction[:, None]) * direction[None, :]
 
 
 def _projection_variance_fraction(features: torch.Tensor, direction: torch.Tensor) -> float:
@@ -486,7 +491,12 @@ def _run_projection_modes(
             if hospital_direction is not None
             else None
         )
-        classifier = BinaryClassifier(classifier_encoder, projection).to(device)
+        direction_scale = 1.0 if projection_mode == "hospital-added" else -1.0
+        classifier = BinaryClassifier(
+            classifier_encoder,
+            projection,
+            hospital_direction_scale=direction_scale,
+        ).to(device)
         freeze_encoder = training_mode != "finetune"
         _fit_classifier(classifier, splits.train, config, device, freeze_encoder)
 
@@ -495,6 +505,8 @@ def _run_projection_modes(
             if training_mode == "finetune"
             else f"{variant}-frozen"
             if projection_mode == "none"
+            else f"{variant}-hospital-added"
+            if projection_mode == "hospital-added"
             else f"{variant}-{projection_mode}-projected"
         )
         classifier_path = config.output_dir / f"{experiment_name}-classifier.pt"
@@ -505,15 +517,27 @@ def _run_projection_modes(
                 "state_dict": classifier.state_dict(),
                 "seed": config.seed,
                 "projection_mode": projection_mode,
+                "hospital_direction_scale": (
+                    classifier.hospital_direction_scale if projection is not None else None
+                ),
                 "freeze_encoder": freeze_encoder,
             },
             classifier_path,
         )
 
         applied_probe_accuracy: float | None = None
+        probe_after_direction_transform: float | None = None
         if variant not in ("baseline", "vit-baseline"):
             if projection_mode == "none":
                 applied_probe_accuracy = probe_before
+                probe_after_direction_transform = probe_before
+            elif projection_mode == "hospital-added":
+                assert projection is not None and features is not None and sampled_hospitals is not None
+                probe_after_direction_transform = _hospital_probe_accuracy(
+                    _add_direction_component(features, projection),
+                    sampled_hospitals,
+                    config.seed,
+                )
             else:
                 assert projection is not None and features is not None and sampled_hospitals is not None
                 applied_probe_accuracy = _hospital_probe_accuracy(
@@ -521,16 +545,26 @@ def _run_projection_modes(
                     sampled_hospitals,
                     config.seed,
                 )
+                probe_after_direction_transform = applied_probe_accuracy
         result: dict[str, Any] = {
             "variant": experiment_name,
             "pretraining_variant": variant,
             "projection_mode": projection_mode,
             "training_diagnostics": {
                 **training_diagnostics,
-                "hospital_probe_accuracy_after_applied_projection": applied_probe_accuracy,
+                "hospital_probe_accuracy_after_applied_projection": (
+                    applied_probe_accuracy
+                    if projection_mode != "hospital-added"
+                    else None
+                ),
+                "hospital_probe_accuracy_after_direction_transform": (
+                    probe_after_direction_transform
+                ),
                 "applied_projection_variance_fraction": (
                     _projection_variance_fraction(features, projection)
-                    if projection is not None and features is not None
+                    if projection is not None
+                    and features is not None
+                    and projection_mode != "hospital-added"
                     else 0.0
                 )
                 if variant not in ("baseline", "vit-baseline")
@@ -706,6 +740,91 @@ def resume_simclr_projections(
     return results
 
 
+def resume_hospital_addition(
+    splits: CamelyonSplits,
+    config: ExperimentConfig,
+    checkpoint_path: Path,
+) -> dict[str, Any]:
+    """Train and evaluate a hospital-component-boosted head from a saved SimCLR encoder."""
+    variant = config.variants[0] if len(config.variants) == 1 else None
+    supported_variants = {
+        "simclr",
+        "same-hospital",
+        "cross-hospital",
+        "hospital-diverse",
+        "morphology-matched",
+    }
+    if variant not in supported_variants:
+        raise ValueError(
+            "Hospital-addition recovery requires exactly one saved SimCLR-family variant."
+        )
+    if config.output_dir.exists():
+        raise FileExistsError(f"Refusing to overwrite existing output directory: {config.output_dir}")
+    if not checkpoint_path.is_file():
+        raise FileNotFoundError(f"Missing pretrained checkpoint: {checkpoint_path}")
+
+    device = _resolve_device(config.device)
+    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+    if checkpoint.get("variant") != variant or checkpoint.get("seed") != config.seed:
+        raise ValueError("The saved checkpoint does not match the requested variant and seed.")
+    contrastive_model = SimCLRModel()
+    contrastive_model.load_state_dict(checkpoint["state_dict"], strict=True)
+    pretrained_encoder = contrastive_model.encoder.to(device)
+    del contrastive_model
+
+    _seed_everything(config.seed)
+    features, sampled_hospitals = _training_features(
+        pretrained_encoder, splits.train, config, device
+    )
+    probe_train_indices, probe_test_indices = _hospital_probe_split(
+        sampled_hospitals, config.seed
+    )
+    hospital_direction = _hospital_direction(
+        features[probe_train_indices],
+        [sampled_hospitals[index] for index in probe_train_indices],
+    )
+    probe_before = _hospital_probe_accuracy(features, sampled_hospitals, config.seed)
+    training_diagnostics = {
+        "pretraining_method": "SimCLR",
+        "hospital_probe_accuracy_before_projection": probe_before,
+        "hospital_direction_training_samples": len(probe_train_indices),
+        "hospital_probe_evaluation_samples": len(probe_test_indices),
+        "hospital_direction_hospitals": sorted(set(sampled_hospitals)),
+        "hospital_projection_variance_fraction": _projection_variance_fraction(
+            features, hospital_direction
+        ),
+    }
+    experiments = _run_projection_modes(
+        variant,
+        splits,
+        config,
+        device,
+        pretrained_encoder,
+        hospital_direction,
+        features,
+        sampled_hospitals,
+        probe_before,
+        training_diagnostics,
+        ("hospital-added",),
+    )
+    results: dict[str, Any] = {
+        "dataset": "Camelyon17-WILDS",
+        "seed": config.seed,
+        "device": str(device),
+        "source_checkpoint": str(checkpoint_path),
+        "configuration": {
+            key: str(value) if isinstance(value, Path) else value
+            for key, value in vars(config).items()
+        },
+        "experiments": experiments,
+    }
+    config.output_dir.mkdir(parents=True, exist_ok=True)
+    (config.output_dir / "results.json").write_text(
+        json.dumps(results, indent=2, sort_keys=True) + "\n"
+    )
+    return results
+
+
 def run_variant(
     variant: str,
     splits: CamelyonSplits,
@@ -804,7 +923,7 @@ def run_variant(
             ),
         }
         projection_modes = (
-            ("finetune", "none", "hospital", "random")
+            ("finetune", "none", "hospital", "random", "hospital-added")
             if variant
             in (
                 "simclr",
