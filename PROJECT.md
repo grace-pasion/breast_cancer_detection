@@ -121,6 +121,14 @@ analysis and remain point estimates until rerun. Analyze separate completed
 folds and seeds before making broad claims, and continue to treat coarse
 occupancy matching as a proxy rather than semantic histomorphology.
 
+To assess dependence on the sampled donor images, `--donor-replicates` repeats
+donor selection while keeping the source patches, model, donor hospital, and
+dose grid fixed. Each selected donor is reused at every dose for that source
+patch. `donor_sensitivity.csv` summarizes the mean, sample standard deviation,
+minimum, and maximum of each metric across donor draws; these are descriptive
+donor-selection summaries, not confidence intervals. The prediction file
+records donor sample and slide IDs so the selections are auditable.
+
 #### Completed exploratory pilot
 
 The first post-hoc GPU run used training seed 43, training hospitals 0, 1, and

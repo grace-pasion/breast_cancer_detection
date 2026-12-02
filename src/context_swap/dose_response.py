@@ -5,6 +5,7 @@ import csv
 import html
 import json
 import random
+from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,6 +43,7 @@ METRIC_FIELDS = (
     "split",
     "donor_mode",
     "donor_hospital",
+    "donor_replicate",
     "dose",
     "actual_context_fraction",
     "count",
@@ -61,15 +63,33 @@ METRIC_FIELDS = (
         )
     ),
 )
-PREDICTION_FIELDS = (
+DONOR_SENSITIVITY_FIELDS = (
     "model",
     "split",
     "donor_mode",
     "donor_hospital",
     "dose",
     "actual_context_fraction",
+    "metric",
+    "donor_replicates",
+    "valid_donor_replicates",
+    "mean",
+    "sample_std",
+    "min",
+    "max",
+)
+PREDICTION_FIELDS = (
+    "model",
+    "split",
+    "donor_mode",
+    "donor_hospital",
+    "donor_replicate",
+    "dose",
+    "actual_context_fraction",
     "sample_id",
     "slide_id",
+    "donor_sample_id",
+    "donor_slide_id",
     "hospital_id",
     "label",
     "probability",
@@ -389,7 +409,19 @@ def _prediction_rows(
     actual_fraction: float,
     predictions: _Predictions,
     reference: _Predictions | None,
+    donor_replicate: int | None = None,
+    donor_sample_ids: np.ndarray | None = None,
+    donor_slide_ids: np.ndarray | None = None,
 ) -> Iterator[dict[str, Any]]:
+    if (donor_sample_ids is None) != (donor_slide_ids is None):
+        raise ValueError("Donor sample and slide IDs must be provided together.")
+    if donor_sample_ids is not None and (
+        donor_sample_ids.shape != predictions.samples.shape
+        or donor_slide_ids is None
+        or donor_slide_ids.shape != predictions.samples.shape
+        or donor_replicate is None
+    ):
+        raise ValueError("Donor metadata must align with predictions and identify its draw.")
     if reference is None:
         probability_changes = np.zeros_like(predictions.probabilities)
         feature_distances = np.zeros_like(predictions.probabilities)
@@ -412,10 +444,17 @@ def _prediction_rows(
             "split": split_name,
             "donor_mode": mode,
             "donor_hospital": "" if donor_hospital is None else donor_hospital,
+            "donor_replicate": "" if donor_replicate is None else donor_replicate,
             "dose": dose,
             "actual_context_fraction": actual_fraction,
             "sample_id": int(predictions.samples[index]),
             "slide_id": int(predictions.slides[index]),
+            "donor_sample_id": (
+                "" if donor_sample_ids is None else int(donor_sample_ids[index])
+            ),
+            "donor_slide_id": (
+                "" if donor_slide_ids is None else int(donor_slide_ids[index])
+            ),
             "hospital_id": int(predictions.hospitals[index]),
             "label": int(predictions.labels[index]),
             "probability": float(predictions.probabilities[index]),
@@ -433,6 +472,7 @@ def _metric_row(
     actual_fraction: float,
     predictions: _Predictions,
     reference: _Predictions | None,
+    donor_replicate: int | None,
     slide_values: np.ndarray,
     slide_weights: np.ndarray,
 ) -> dict[str, Any]:
@@ -471,6 +511,7 @@ def _metric_row(
         "split": split_name,
         "donor_mode": mode,
         "donor_hospital": "" if donor_hospital is None else donor_hospital,
+        "donor_replicate": "" if donor_replicate is None else donor_replicate,
         "dose": dose,
         "actual_context_fraction": actual_fraction,
         **metrics,
@@ -480,12 +521,68 @@ def _metric_row(
     }
 
 
-def _write_dose_response_svg(metrics: list[dict[str, Any]], path: Path) -> None:
+def _donor_sensitivity_rows(
+    metrics: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    grouped: dict[tuple[str, str, str, int, float], list[dict[str, Any]]] = defaultdict(list)
+    for metric_row in metrics:
+        if metric_row["donor_mode"] == "original":
+            continue
+        key = (
+            str(metric_row["model"]),
+            str(metric_row["split"]),
+            str(metric_row["donor_mode"]),
+            int(metric_row["donor_hospital"]),
+            float(metric_row["dose"]),
+        )
+        grouped[key].append(metric_row)
+
+    summary_rows: list[dict[str, Any]] = []
+    for key, rows in sorted(grouped.items()):
+        model, split_name, mode, donor_hospital, dose = key
+        actual_fraction = float(rows[0]["actual_context_fraction"])
+        for metric in BOOTSTRAP_METRICS:
+            values = np.asarray(
+                [row[metric] for row in rows if row[metric] is not None],
+                dtype=np.float64,
+            )
+            summary_rows.append(
+                {
+                    "model": model,
+                    "split": split_name,
+                    "donor_mode": mode,
+                    "donor_hospital": donor_hospital,
+                    "dose": dose,
+                    "actual_context_fraction": actual_fraction,
+                    "metric": metric,
+                    "donor_replicates": len(rows),
+                    "valid_donor_replicates": int(values.size),
+                    "mean": float(values.mean()) if values.size else None,
+                    "sample_std": (
+                        float(values.std(ddof=1)) if values.size > 1 else None
+                    ),
+                    "min": float(values.min()) if values.size else None,
+                    "max": float(values.max()) if values.size else None,
+                }
+            )
+    return summary_rows
+
+
+def _write_dose_response_svg(
+    metrics: list[dict[str, Any]],
+    path: Path,
+    donor_replicates: int,
+) -> None:
+    plotted_metrics = [
+        row
+        for row in metrics
+        if row["donor_mode"] != "original" and row["donor_replicate"] == 0
+    ]
     series_keys = sorted(
         {
             (row["model"], row["donor_mode"], row["donor_hospital"])
-            for row in metrics
-            if row["donor_mode"] != "original" and row["auroc"] is not None
+            for row in plotted_metrics
+            if row["auroc"] is not None
         },
         key=lambda item: (item[0], item[1], item[2]),
     )
@@ -521,13 +618,12 @@ def _write_dose_response_svg(metrics: list[dict[str, Any]], path: Path) -> None:
         ),
         (
             '<text x="660" y="59" text-anchor="middle" font-family="sans-serif" '
-            'font-size="13">AUROC by realized replaced outer-ring fraction; single-run estimates</text>'
+            f'font-size="13">AUROC by realized context fraction; first of {donor_replicates} donor draws</text>'
         ),
     ]
     for split_name, left in panel_lefts.items():
         panel_rows = [
-            row for row in metrics
-            if row["split"] == split_name and row["donor_mode"] != "original"
+            row for row in plotted_metrics if row["split"] == split_name
         ]
         if not panel_rows:
             continue
@@ -650,8 +746,9 @@ def _write_dose_response_svg(metrics: list[dict[str, Any]], path: Path) -> None:
         [
             (
                 f'<text x="660" y="{height - 16}" text-anchor="middle" font-family="sans-serif" '
-                'font-size="10">Whiskers are 95% slide-cluster bootstrap intervals (within-run only). '
-                'Random donors are solid; coarse occupancy-matched donors are dashed.</text>'
+                'font-size="10">Whiskers are 95% slide-bootstrap intervals. '
+                'Random donors are solid; occupancy-matched donors are dashed. '
+                'See donor_sensitivity.csv for across-draw variation.</text>'
             ),
             "</svg>",
         ]
@@ -672,6 +769,7 @@ def run_dose_response(
     device_name: str = "auto",
     seed: int | None = None,
     bootstrap_replicates: int = 500,
+    donor_replicates: int = 1,
 ) -> dict[str, Any]:
     if sample_count < 0:
         raise ValueError("Sample count must be non-negative; use 0 for the full split.")
@@ -679,6 +777,8 @@ def run_dose_response(
         raise ValueError("Batch size must be positive and worker count must be non-negative.")
     if bootstrap_replicates < 1:
         raise ValueError("Bootstrap replicate count must be positive.")
+    if donor_replicates < 1:
+        raise ValueError("Donor replicate count must be positive.")
     if not doses or len(set(doses)) != len(doses):
         raise ValueError("Provide at least one unique context dose.")
     ordered_doses = tuple(sorted(doses))
@@ -775,6 +875,7 @@ def run_dose_response(
                         0.0,
                         original,
                         None,
+                        None,
                         slide_values,
                         slide_weights,
                     )
@@ -793,64 +894,84 @@ def run_dose_response(
                 )
                 for mode_index, mode in enumerate(modes):
                     for donor_hospital in donor_hospitals:
-                        donor_indices = _choose_donors(
-                            mode,
-                            source,
-                            source_indices,
-                            train_donors,
-                            donor_hospital,
-                            morphology_sampler,
-                            analysis_seed
-                            + split_seed_offset
-                            + mode_index * 10_007
-                            + donor_hospital * 101,
-                        )
-                        for dose in ordered_doses:
-                            actual_fraction = realized_fractions[dose]
-                            if dose == 0:
-                                counterfactual = original
-                            else:
-                                view_dataset = _DoseViewDataset(
-                                    source,
-                                    source_indices,
-                                    dose,
-                                    train_donors,
-                                    donor_indices,
-                                )
-                                counterfactual = _predict(
-                                    model,
-                                    view_dataset,
-                                    batch_size,
-                                    num_workers,
-                                    device,
-                                    reference_features=original.features,
-                                )
-                            metric_rows.append(
-                                _metric_row(
-                                    variant,
-                                    split_name,
-                                    mode,
-                                    donor_hospital,
-                                    dose,
-                                    actual_fraction,
-                                    counterfactual,
-                                    None if dose == 0 else original,
-                                    slide_values,
-                                    slide_weights,
-                                )
+                        for donor_replicate in range(donor_replicates):
+                            donor_indices = _choose_donors(
+                                mode,
+                                source,
+                                source_indices,
+                                train_donors,
+                                donor_hospital,
+                                morphology_sampler,
+                                analysis_seed
+                                + split_seed_offset
+                                + mode_index * 10_007
+                                + donor_hospital * 101
+                                + donor_replicate * 1_000_033,
                             )
-                            prediction_writer.writerows(
-                                _prediction_rows(
-                                    variant,
-                                    split_name,
-                                    mode,
-                                    donor_hospital,
-                                    dose,
-                                    actual_fraction,
-                                    counterfactual,
-                                    None if dose == 0 else original,
-                                )
+                            donor_sample_ids = np.asarray(
+                                [
+                                    train_donors.sample_ids[index]
+                                    for index in donor_indices
+                                ],
+                                dtype=np.int64,
                             )
+                            donor_slide_ids = np.asarray(
+                                [
+                                    train_donors.slide_ids[index]
+                                    for index in donor_indices
+                                ],
+                                dtype=np.int64,
+                            )
+                            for dose in ordered_doses:
+                                actual_fraction = realized_fractions[dose]
+                                if dose == 0:
+                                    counterfactual = original
+                                else:
+                                    view_dataset = _DoseViewDataset(
+                                        source,
+                                        source_indices,
+                                        dose,
+                                        train_donors,
+                                        donor_indices,
+                                    )
+                                    counterfactual = _predict(
+                                        model,
+                                        view_dataset,
+                                        batch_size,
+                                        num_workers,
+                                        device,
+                                        reference_features=original.features,
+                                    )
+                                metric_rows.append(
+                                    _metric_row(
+                                        variant,
+                                        split_name,
+                                        mode,
+                                        donor_hospital,
+                                        dose,
+                                        actual_fraction,
+                                        counterfactual,
+                                        None if dose == 0 else original,
+                                        donor_replicate,
+                                        slide_values,
+                                        slide_weights,
+                                    )
+                                )
+                                prediction_writer.writerows(
+                                    _prediction_rows(
+                                        variant,
+                                        split_name,
+                                        mode,
+                                        donor_hospital,
+                                        dose,
+                                        actual_fraction,
+                                        counterfactual,
+                                        None if dose == 0 else original,
+                                        donor_replicate,
+                                        donor_sample_ids,
+                                        donor_slide_ids,
+                                    )
+                                )
     finally:
         predictions_file.close()
 
@@ -858,7 +979,16 @@ def run_dose_response(
         writer = csv.DictWriter(output_file, fieldnames=METRIC_FIELDS)
         writer.writeheader()
         writer.writerows(metric_rows)
-    _write_dose_response_svg(metric_rows, output_dir / "dose-response-auroc.svg")
+    donor_summary = _donor_sensitivity_rows(metric_rows)
+    with (output_dir / "donor_sensitivity.csv").open("w", newline="") as output_file:
+        writer = csv.DictWriter(output_file, fieldnames=DONOR_SENSITIVITY_FIELDS)
+        writer.writeheader()
+        writer.writerows(donor_summary)
+    _write_dose_response_svg(
+        metric_rows,
+        output_dir / "dose-response-auroc.svg",
+        donor_replicates,
+    )
     metadata = {
         "training_seed": training_seed,
         "analysis_seed": analysis_seed,
@@ -885,6 +1015,20 @@ def run_dose_response(
             for dose in ordered_doses
         ],
         "donor_modes": list(modes),
+        "donor_replicates": donor_replicates,
+        "donor_selection": (
+            "Each replicate draws donors independently per source patch and hospital; "
+            "the selected donor is reused across all context doses."
+        ),
+        "donor_selection_seed_by_split": {
+            split_name: analysis_seed
+            + {"validation": 0, "test": 1_000_003}[split_name]
+            for split_name in split_names
+        },
+        "donor_selection_seed_formula": (
+            "split seed + mode index * 10007 + donor hospital * 101 + "
+            "donor replicate * 1000033"
+        ),
         "metrics": "AUROC, AUPRC, Brier score, same-patch probability change, feature cosine distance",
         "bootstrap_replicates": bootstrap_replicates,
         "bootstrap_seed_by_split": {
@@ -934,6 +1078,12 @@ def main() -> None:
         default=500,
         help="Number of paired whole-slide bootstrap replicates.",
     )
+    parser.add_argument(
+        "--donor-replicates",
+        type=int,
+        default=1,
+        help="Number of independent donor selections per source patch and hospital.",
+    )
     args = parser.parse_args()
     output_dir = args.output_dir or args.run_dir / "dose-response"
     metadata = run_dose_response(
@@ -949,6 +1099,7 @@ def main() -> None:
         device_name=args.device,
         seed=args.seed,
         bootstrap_replicates=args.bootstrap_replicates,
+        donor_replicates=args.donor_replicates,
     )
     print(f"Dose-response analysis saved to {output_dir}")
     print(f"Models: {', '.join(model['variant'] for model in metadata['models'])}")

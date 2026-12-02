@@ -68,6 +68,19 @@ across training seeds or a population of hospitals.
     interval [0.4843, 0.6076]; 482 valid replicates). Intervals describe
     within-run slide-sampling uncertainty and are conditional on the sampled
     patches and selected donors.
+- **Donor-selection sensitivity rerun, seed 43** — completed local CPU
+  inference (no Slurm job); reused baseline and cross-hospital checkpoints
+  from the same alternate fold. Validation hospital 4 only; 512 fixed source
+  patches; 3 donor selections per source patch and training donor hospital;
+  all five context doses; 500 slide-bootstrap replicates. No training. Output:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-generalization-pilot-fold4-test2-seed43/dose-response-donor-repeats-20261201-cpu/`.
+  - **Outputs:** 182 metric rows, 93,184 sample-aligned predictions with donor
+    sample/slide IDs, and 300 donor-sensitivity summary rows. Each donor
+    selection remained fixed across doses for the same source patch.
+  - **Result example:** at full replacement with random hospital-0 donors,
+    cross-hospital validation AUROC averaged 0.5437 across the three donor
+    selections (sample SD 0.0248; range 0.5215–0.5705). This describes
+    variation across these three donor draws, not a confidence interval.
 - **Context-to-representation mechanism, seed 42** — inference only; frozen
   SimCLR and cross-hospital models, 512 validation centers, one donor per
   training hospital.

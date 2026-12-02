@@ -93,27 +93,46 @@ def test_dose_response_writes_aligned_metrics_predictions_and_figure(
         num_workers=0,
         device_name="cpu",
         bootstrap_replicates=50,
+        donor_replicates=2,
     )
 
     with (output_dir / "metrics.csv").open(newline="") as metrics_file:
         metrics = list(csv.DictReader(metrics_file))
     with (output_dir / "predictions.csv").open(newline="") as predictions_file:
         predictions = list(csv.DictReader(predictions_file))
-    assert len(metrics) == 9
-    assert len(predictions) == 18
+    with (output_dir / "donor_sensitivity.csv").open(newline="") as summary_file:
+        donor_summary = list(csv.DictReader(summary_file))
+    assert len(metrics) == 17
+    assert len(predictions) == 34
+    assert len(donor_summary) == 40
     assert {row["donor_hospital"] for row in metrics if row["donor_hospital"]} == {"0", "3"}
     assert {row["sample_id"] for row in predictions} == {"0", "1"}
     assert metadata["training_seed"] == 17
     assert metadata["bootstrap_replicates"] == 50
-    assert json.loads((output_dir / "run_metadata.json").read_text())["device"] == "cpu"
+    assert metadata["donor_replicates"] == 2
+    saved_metadata = json.loads((output_dir / "run_metadata.json").read_text())
+    assert saved_metadata["device"] == "cpu"
+    assert saved_metadata["donor_replicates"] == 2
+    assert "donor_selection_seed_formula" in saved_metadata
     assert all(int(row["brier_score_ci_valid_replicates"]) == 50 for row in metrics)
     assert all(int(row["auroc_ci_valid_replicates"]) > 0 for row in metrics)
     assert "auroc_ci_lower" in metrics[0]
     assert "auprc_ci_upper" in metrics[0]
-    assert "95% slide-cluster bootstrap intervals" in (
+    assert "95% slide-bootstrap intervals" in (
         output_dir / "dose-response-auroc.svg"
     ).read_text()
     ElementTree.parse(output_dir / "dose-response-auroc.svg")
+    selected_donors: dict[tuple[str, str], set[str]] = {}
+    for row in predictions:
+        if row["donor_mode"] != "random" or row["donor_hospital"] != "0":
+            continue
+        key = (row["donor_replicate"], row["sample_id"])
+        selected_donors.setdefault(key, set()).add(row["donor_sample_id"])
+    assert all(len(sample_ids) == 1 for sample_ids in selected_donors.values())
+    assert any(
+        selected_donors[("0", sample_id)] != selected_donors[("1", sample_id)]
+        for sample_id in ("0", "1")
+    )
 
     with pytest.raises(FileExistsError, match="Refusing to overwrite"):
         dose_response.run_dose_response(tmp_path, run_dir, output_dir, variants=["baseline"])

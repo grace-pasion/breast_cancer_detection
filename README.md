@@ -419,16 +419,23 @@ Use `--models baseline cross-hospital cross-hospital-hospital-projected` to
 include additional saved variants, `--splits test` to limit evaluation to the
 test hospital, `--device cpu` to avoid GPU use, or
 `--bootstrap-replicates 500` to set the number of slide-bootstrap resamples.
+Use `--donor-replicates 5` to repeat donor selection five times; the default
+is one draw.
 The command refuses to overwrite an existing output directory. It writes
 `metrics.csv` with 95% percentile intervals and valid-replicate counts for
 AUROC, AUPRC, Brier score, probability change, and feature distance, plus
-sample-aligned `predictions.csv`, `dose-response-auroc.svg`, and
-`run_metadata.json`. The same held-out slides are resampled across models,
-doses, and donor conditions within each split. Intervals quantify
+`predictions.csv` with source and donor sample/slide IDs,
+`donor_sensitivity.csv` with mean, standard deviation, minimum, and maximum
+across donor draws, `dose-response-auroc.svg`, and `run_metadata.json`. Each
+donor draw keeps the selected donor fixed across doses; slide-bootstrap
+resamples are shared across models, draws, doses, and donor conditions within
+each split. Donor-draw summaries are descriptive, not confidence intervals.
+The SVG shows the first donor draw; use `donor_sensitivity.csv` to assess
+variation across draws. Slide-bootstrap intervals quantify
 within-hospital slide-sampling uncertainty only; they are conditional on the
 sampled patches and selected donor patches and do not capture training-seed or
 hospital-population uncertainty. The existing pilot files predate this
-feature; rerun the analysis to generate intervals.
+feature; rerun the analysis to generate intervals and donor summaries.
 
 The first GPU pilot completed for
 `context-swap-generalization-pilot-fold4-test2-seed43` (training seed 43,
