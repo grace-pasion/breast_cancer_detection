@@ -12,6 +12,7 @@ from typing import Any, Literal
 
 import numpy as np
 import torch
+from sklearn.metrics import average_precision_score, roc_auc_score
 from torch.nn import functional as F
 from torch.utils.data import DataLoader, Dataset
 
@@ -29,6 +30,13 @@ from context_swap.models import BinaryClassifier, load_binary_classifier_checkpo
 
 DonorMode = Literal["random", "morphology-matched"]
 DEFAULT_DOSES = (0.0, 0.25, 0.5, 0.75, 1.0)
+BOOTSTRAP_METRICS = (
+    "auroc",
+    "auprc",
+    "brier_score",
+    "mean_abs_probability_change",
+    "mean_feature_cosine_distance",
+)
 METRIC_FIELDS = (
     "model",
     "split",
@@ -43,6 +51,15 @@ METRIC_FIELDS = (
     "brier_score",
     "mean_abs_probability_change",
     "mean_feature_cosine_distance",
+    *(
+        field
+        for metric in BOOTSTRAP_METRICS
+        for field in (
+            f"{metric}_ci_lower",
+            f"{metric}_ci_upper",
+            f"{metric}_ci_valid_replicates",
+        )
+    ),
 )
 PREDICTION_FIELDS = (
     "model",
@@ -109,6 +126,110 @@ class _Predictions:
     probabilities: np.ndarray
     features: np.ndarray | None = None
     feature_distances: np.ndarray | None = None
+
+
+def _slide_bootstrap_weights(
+    slides: np.ndarray,
+    bootstrap_replicates: int,
+    seed: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    if bootstrap_replicates < 1:
+        raise ValueError("Bootstrap replicate count must be positive.")
+    slide_values = np.unique(np.asarray(slides, dtype=np.int64))
+    if slide_values.size == 0:
+        raise ValueError("Cannot bootstrap an empty set of slides.")
+    rng = np.random.default_rng(seed)
+    sampled_slide_indices = rng.integers(
+        0,
+        slide_values.size,
+        size=(bootstrap_replicates, slide_values.size),
+    )
+    weights = np.zeros(
+        (bootstrap_replicates, slide_values.size),
+        dtype=np.int64,
+    )
+    for replicate, indices in enumerate(sampled_slide_indices):
+        weights[replicate] = np.bincount(indices, minlength=slide_values.size)
+    return slide_values, weights
+
+
+def _bootstrap_metric_intervals(
+    labels: np.ndarray,
+    probabilities: np.ndarray,
+    slides: np.ndarray,
+    slide_values: np.ndarray,
+    slide_weights: np.ndarray,
+    mean_values: dict[str, np.ndarray],
+) -> dict[str, float | int | None]:
+    if not (labels.shape == probabilities.shape == slides.shape):
+        raise ValueError("Labels, probabilities, and slide IDs must align.")
+    if slide_weights.ndim != 2 or slide_weights.shape[1] != len(slide_values):
+        raise ValueError("Bootstrap slide weights do not match the slide IDs.")
+    slide_indices = np.searchsorted(slide_values, slides)
+    if np.any(slide_indices >= len(slide_values)) or not np.array_equal(
+        slide_values[slide_indices],
+        slides,
+    ):
+        raise ValueError("Prediction slides do not match the bootstrap slide sample.")
+    for name, values in mean_values.items():
+        if values.shape != labels.shape:
+            raise ValueError(f"Bootstrap values for {name} do not align with labels.")
+
+    distributions: dict[str, list[float]] = {
+        metric: [] for metric in BOOTSTRAP_METRICS
+    }
+    for replicate_weights in slide_weights:
+        weights = replicate_weights[slide_indices]
+        included = weights > 0
+        replicate_labels = labels[included]
+        replicate_probabilities = probabilities[included]
+        replicate_weights = weights[included]
+        if replicate_labels.size == 0:
+            continue
+        if np.unique(replicate_labels).size == 2:
+            distributions["auroc"].append(
+                float(
+                    roc_auc_score(
+                        replicate_labels,
+                        replicate_probabilities,
+                        sample_weight=replicate_weights,
+                    )
+                )
+            )
+        if np.any(replicate_labels == 1):
+            distributions["auprc"].append(
+                float(
+                    average_precision_score(
+                        replicate_labels,
+                        replicate_probabilities,
+                        sample_weight=replicate_weights,
+                    )
+                )
+            )
+        distributions["brier_score"].append(
+            float(
+                np.average(
+                    np.square(replicate_probabilities - replicate_labels),
+                    weights=replicate_weights,
+                )
+            )
+        )
+        for metric, values in mean_values.items():
+            distributions[metric].append(
+                float(np.average(values[included], weights=replicate_weights))
+            )
+
+    intervals: dict[str, float | int | None] = {}
+    for metric, values in distributions.items():
+        if values:
+            lower, upper = np.quantile(values, [0.025, 0.975])
+            intervals[f"{metric}_ci_lower"] = float(lower)
+            intervals[f"{metric}_ci_upper"] = float(upper)
+        else:
+            intervals[f"{metric}_ci_lower"] = None
+            intervals[f"{metric}_ci_upper"] = None
+        intervals[f"{metric}_ci_valid_replicates"] = len(values)
+    return intervals
 
 
 def _predict(
@@ -279,6 +400,8 @@ def _prediction_rows(
             raise ValueError("Counterfactual labels differ from the original samples.")
         if not np.array_equal(predictions.hospitals, reference.hospitals):
             raise ValueError("Counterfactual hospital IDs differ from the original samples.")
+        if not np.array_equal(predictions.slides, reference.slides):
+            raise ValueError("Counterfactual slide IDs differ from the original samples.")
         probability_changes = np.abs(predictions.probabilities - reference.probabilities)
         feature_distances = predictions.feature_distances
         if feature_distances is None:
@@ -310,18 +433,39 @@ def _metric_row(
     actual_fraction: float,
     predictions: _Predictions,
     reference: _Predictions | None,
+    slide_values: np.ndarray,
+    slide_weights: np.ndarray,
 ) -> dict[str, Any]:
     metrics = binary_classification_metrics(predictions.labels, predictions.probabilities)
     if reference is None:
-        mean_probability_change = 0.0
-        mean_feature_distance = 0.0
+        probability_changes = np.zeros_like(predictions.probabilities)
+        feature_distances = np.zeros_like(predictions.probabilities)
     else:
+        if not np.array_equal(predictions.samples, reference.samples):
+            raise ValueError("Counterfactual predictions are not aligned to the original samples.")
+        if not np.array_equal(predictions.labels, reference.labels):
+            raise ValueError("Counterfactual labels differ from the original samples.")
+        if not np.array_equal(predictions.hospitals, reference.hospitals):
+            raise ValueError("Counterfactual hospital IDs differ from the original samples.")
+        if not np.array_equal(predictions.slides, reference.slides):
+            raise ValueError("Counterfactual slide IDs differ from the original samples.")
         if predictions.feature_distances is None:
             raise ValueError("Counterfactual feature distances were not computed.")
-        mean_probability_change = float(
-            np.mean(np.abs(predictions.probabilities - reference.probabilities))
+        probability_changes = np.abs(
+            predictions.probabilities - reference.probabilities
         )
-        mean_feature_distance = float(predictions.feature_distances.mean())
+        feature_distances = predictions.feature_distances
+    bootstrap_intervals = _bootstrap_metric_intervals(
+        predictions.labels,
+        predictions.probabilities,
+        predictions.slides,
+        slide_values,
+        slide_weights,
+        {
+            "mean_abs_probability_change": probability_changes,
+            "mean_feature_cosine_distance": feature_distances,
+        },
+    )
     return {
         "model": model,
         "split": split_name,
@@ -330,8 +474,9 @@ def _metric_row(
         "dose": dose,
         "actual_context_fraction": actual_fraction,
         **metrics,
-        "mean_abs_probability_change": mean_probability_change,
-        "mean_feature_cosine_distance": mean_feature_distance,
+        "mean_abs_probability_change": float(probability_changes.mean()),
+        "mean_feature_cosine_distance": float(feature_distances.mean()),
+        **bootstrap_intervals,
     }
 
 
@@ -455,6 +600,29 @@ def _write_dose_response_svg(metrics: list[dict[str, Any]], path: Path) -> None:
             ]
             dash = ' stroke-dasharray="6 4"' if key[1] == "morphology-matched" else ""
             color = palette[series_index % len(palette)]
+            for row, (x, _) in zip(rows, points, strict=True):
+                lower = row["auroc_ci_lower"]
+                upper = row["auroc_ci_upper"]
+                if lower is None or upper is None:
+                    continue
+                lower_y = y0 + (1 - float(upper)) * plot_height
+                upper_y = y0 + (1 - float(lower)) * plot_height
+                parts.append(
+                    f'<line x1="{x:.1f}" y1="{lower_y:.1f}" x2="{x:.1f}" '
+                    f'y2="{upper_y:.1f}" stroke="{color}" stroke-width="1.5"/>'
+                )
+                parts.extend(
+                    [
+                        (
+                            f'<line x1="{x - 3:.1f}" y1="{lower_y:.1f}" '
+                            f'x2="{x + 3:.1f}" y2="{lower_y:.1f}" stroke="{color}"/>'
+                        ),
+                        (
+                            f'<line x1="{x - 3:.1f}" y1="{upper_y:.1f}" '
+                            f'x2="{x + 3:.1f}" y2="{upper_y:.1f}" stroke="{color}"/>'
+                        ),
+                    ]
+                )
             point_list = " ".join(f"{x:.1f},{y:.1f}" for x, y in points)
             parts.append(
                 f'<polyline points="{point_list}" fill="none" stroke="{color}" '
@@ -482,8 +650,8 @@ def _write_dose_response_svg(metrics: list[dict[str, Any]], path: Path) -> None:
         [
             (
                 f'<text x="660" y="{height - 16}" text-anchor="middle" font-family="sans-serif" '
-                'font-size="10">Random donors are solid; coarse occupancy-matched donors are dashed. '
-                'No confidence intervals are shown.</text>'
+                'font-size="10">Whiskers are 95% slide-cluster bootstrap intervals (within-run only). '
+                'Random donors are solid; coarse occupancy-matched donors are dashed.</text>'
             ),
             "</svg>",
         ]
@@ -503,11 +671,14 @@ def run_dose_response(
     num_workers: int = 4,
     device_name: str = "auto",
     seed: int | None = None,
+    bootstrap_replicates: int = 500,
 ) -> dict[str, Any]:
     if sample_count < 0:
         raise ValueError("Sample count must be non-negative; use 0 for the full split.")
     if batch_size < 1 or num_workers < 0:
         raise ValueError("Batch size must be positive and worker count must be non-negative.")
+    if bootstrap_replicates < 1:
+        raise ValueError("Bootstrap replicate count must be positive.")
     if not doses or len(set(doses)) != len(doses):
         raise ValueError("Provide at least one unique context dose.")
     ordered_doses = tuple(sorted(doses))
@@ -574,6 +745,15 @@ def run_dose_response(
                 source_indices = random.Random(analysis_seed + split_seed_offset).sample(
                     range(len(source)), count
                 )
+                source_slides = np.asarray(
+                    [source.slide_ids[index] for index in source_indices],
+                    dtype=np.int64,
+                )
+                slide_values, slide_weights = _slide_bootstrap_weights(
+                    source_slides,
+                    bootstrap_replicates,
+                    analysis_seed + split_seed_offset + 2_000_003,
+                )
                 original_dataset = _DoseViewDataset(source, source_indices)
                 original = _predict(
                     model,
@@ -595,6 +775,8 @@ def run_dose_response(
                         0.0,
                         original,
                         None,
+                        slide_values,
+                        slide_weights,
                     )
                 )
                 prediction_writer.writerows(
@@ -653,6 +835,8 @@ def run_dose_response(
                                     actual_fraction,
                                     counterfactual,
                                     None if dose == 0 else original,
+                                    slide_values,
+                                    slide_weights,
                                 )
                             )
                             prediction_writer.writerows(
@@ -702,7 +886,21 @@ def run_dose_response(
         ],
         "donor_modes": list(modes),
         "metrics": "AUROC, AUPRC, Brier score, same-patch probability change, feature cosine distance",
-        "confidence_intervals": None,
+        "bootstrap_replicates": bootstrap_replicates,
+        "bootstrap_seed_by_split": {
+            split_name: analysis_seed
+            + {"validation": 0, "test": 1_000_003}[split_name]
+            + 2_000_003
+            for split_name in split_names
+        },
+        "bootstrap_unit": (
+            "whole held-out slides sampled with replacement; identical slide resamples "
+            "are used across all models, doses, and donor conditions within each split"
+        ),
+        "confidence_intervals": (
+            "95% percentile slide-cluster bootstrap intervals; conditional on the "
+            "sampled held-out patches and selected donor patches"
+        ),
     }
     (output_dir / "run_metadata.json").write_text(
         json.dumps(metadata, indent=2, sort_keys=True) + "\n"
@@ -730,6 +928,12 @@ def main() -> None:
     parser.add_argument("--num-workers", type=int, default=4)
     parser.add_argument("--device", default="auto")
     parser.add_argument("--seed", type=int)
+    parser.add_argument(
+        "--bootstrap-replicates",
+        type=int,
+        default=500,
+        help="Number of paired whole-slide bootstrap replicates.",
+    )
     args = parser.parse_args()
     output_dir = args.output_dir or args.run_dir / "dose-response"
     metadata = run_dose_response(
@@ -744,6 +948,7 @@ def main() -> None:
         num_workers=args.num_workers,
         device_name=args.device,
         seed=args.seed,
+        bootstrap_replicates=args.bootstrap_replicates,
     )
     print(f"Dose-response analysis saved to {output_dir}")
     print(f"Models: {', '.join(model['variant'] for model in metadata['models'])}")

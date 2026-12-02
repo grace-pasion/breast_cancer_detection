@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 from xml.etree import ElementTree
 
+import numpy as np
 import pytest
 import torch
 from torch import nn
@@ -91,6 +92,7 @@ def test_dose_response_writes_aligned_metrics_predictions_and_figure(
         batch_size=2,
         num_workers=0,
         device_name="cpu",
+        bootstrap_replicates=50,
     )
 
     with (output_dir / "metrics.csv").open(newline="") as metrics_file:
@@ -102,8 +104,36 @@ def test_dose_response_writes_aligned_metrics_predictions_and_figure(
     assert {row["donor_hospital"] for row in metrics if row["donor_hospital"]} == {"0", "3"}
     assert {row["sample_id"] for row in predictions} == {"0", "1"}
     assert metadata["training_seed"] == 17
+    assert metadata["bootstrap_replicates"] == 50
     assert json.loads((output_dir / "run_metadata.json").read_text())["device"] == "cpu"
+    assert all(int(row["brier_score_ci_valid_replicates"]) == 50 for row in metrics)
+    assert all(int(row["auroc_ci_valid_replicates"]) > 0 for row in metrics)
+    assert "auroc_ci_lower" in metrics[0]
+    assert "auprc_ci_upper" in metrics[0]
+    assert "95% slide-cluster bootstrap intervals" in (
+        output_dir / "dose-response-auroc.svg"
+    ).read_text()
     ElementTree.parse(output_dir / "dose-response-auroc.svg")
 
     with pytest.raises(FileExistsError, match="Refusing to overwrite"):
         dose_response.run_dose_response(tmp_path, run_dir, output_dir, variants=["baseline"])
+
+
+def test_slide_bootstrap_resamples_whole_slides_reproducibly() -> None:
+    slides = np.asarray([10, 10, 20, 20, 30, 30])
+    slide_values, weights = dose_response._slide_bootstrap_weights(
+        slides,
+        bootstrap_replicates=20,
+        seed=7,
+    )
+    repeated_values, repeated_weights = dose_response._slide_bootstrap_weights(
+        slides,
+        bootstrap_replicates=20,
+        seed=7,
+    )
+
+    assert slide_values.tolist() == [10, 20, 30]
+    assert np.array_equal(slide_values, repeated_values)
+    assert np.array_equal(weights, repeated_weights)
+    assert np.all(weights.sum(axis=1) == 3)
+    assert np.all((weights >= 0) & (weights <= 3))

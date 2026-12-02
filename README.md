@@ -417,12 +417,18 @@ context-swap-dose-response \
 
 Use `--models baseline cross-hospital cross-hospital-hospital-projected` to
 include additional saved variants, `--splits test` to limit evaluation to the
-test hospital, or `--device cpu` to avoid GPU use. The command refuses to
-overwrite an existing output directory. It writes `metrics.csv`,
+test hospital, `--device cpu` to avoid GPU use, or
+`--bootstrap-replicates 500` to set the number of slide-bootstrap resamples.
+The command refuses to overwrite an existing output directory. It writes
+`metrics.csv` with 95% percentile intervals and valid-replicate counts for
+AUROC, AUPRC, Brier score, probability change, and feature distance, plus
 sample-aligned `predictions.csv`, `dose-response-auroc.svg`, and
-`run_metadata.json`. The SVG is a descriptive single-run figure without
-confidence intervals; use distinct completed folds/seeds and analyze them
-separately before making broad generalization claims.
+`run_metadata.json`. The same held-out slides are resampled across models,
+doses, and donor conditions within each split. Intervals quantify
+within-hospital slide-sampling uncertainty only; they are conditional on the
+sampled patches and selected donor patches and do not capture training-seed or
+hospital-population uncertainty. The existing pilot files predate this
+feature; rerun the analysis to generate intervals.
 
 The first GPU pilot completed for
 `context-swap-generalization-pilot-fold4-test2-seed43` (training seed 43,

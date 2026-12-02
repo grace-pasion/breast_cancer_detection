@@ -111,9 +111,15 @@ The dose-response curve is the primary figure for the question, “When does
 changing hospital context remove a shortcut, and when does it remove useful
 tissue information?” The analysis is inference-only and defaults to 512
 patches per held-out hospital; it can evaluate the full split when requested.
-Its SVG is descriptive and has no confidence intervals. Analyze separate
-completed folds and seeds before making broad claims, and continue to treat
-coarse occupancy matching as a proxy rather than semantic histomorphology.
+It reports paired 95% slide-cluster bootstrap intervals for AUROC, AUPRC,
+Brier score, prediction change, and feature distance, using the same slide
+resamples across doses and donor conditions. These intervals describe
+within-run slide-sampling uncertainty only and are conditional on the sampled
+patches and chosen donors; they do not capture training-seed or
+hospital-population uncertainty. The original pilot artifacts predate this
+analysis and remain point estimates until rerun. Analyze separate completed
+folds and seeds before making broad claims, and continue to treat coarse
+occupancy matching as a proxy rather than semantic histomorphology.
 
 #### Completed exploratory pilot
 
