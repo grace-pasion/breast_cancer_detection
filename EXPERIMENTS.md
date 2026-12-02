@@ -1,0 +1,238 @@
+# Experiment record
+
+Concise inventory of research runs and their results. Full prediction-level and
+per-dose outputs are retained under `/home/gpasion0/nobackup/archive/context-swap/runs/`.
+Single-seed results and slide-bootstrap intervals do not establish variability
+across training seeds or a population of hospitals.
+
+## Experiments run
+
+- **Official WILDS, seed 42** — run `context-swap-resub-b200-20261122-5h`;
+  train hospitals 0/3/4, validation 1, test 2; 50 pretraining and 20 classifier
+  epochs, batch 128, learning rate 3e-4.
+  - **Models:** ResNet-18 baseline, SimCLR, same-hospital, cross-hospital,
+    hospital-diverse, morphology-matched.
+  - **Analysis:** validation/test AUROC, AUPRC, Brier; calibration,
+    per-hospital performance, context sensitivity (512 centers x 5 contexts),
+    donor-match audit, paired comparisons, and the primary interaction with
+    500 slide-cluster bootstrap replicates.
+- **RePe-style direction removal (subtraction), seed 42** — frozen heads for
+  SimCLR, cross-hospital, hospital-diverse, and morphology-matched encoders;
+  no-projection and random-direction controls. Subtracted the learned
+  hospital component: `z' = z - (z · d)d`; estimated directions from training
+  features only. This is RePe-inspired, not a reproduction of published RePe.
+  - **Analysis:** tumor metrics, training-only hospital-probe accuracy before
+    and after projection, and feature-variance removed.
+- **Alternate fold, seed 43** — run
+  `context-swap-generalization-pilot-fold4-test2-seed43`; train hospitals
+  0/1/3, validation 4, test 2.
+  - **Models:** baseline and cross-hospital SimCLR; frozen, hospital/random
+    projected, layer-4-only, center-only/context-only, classifier-time
+    per-channel optical-density jitter, and stain-jittered SimCLR pretraining.
+  - **Analysis:** validation/test AUROC, AUPRC, Brier; calibration,
+    per-hospital metrics, context sensitivity, donor audit, and paired
+    comparisons.
+- **H&E concentration-jitter follow-up, seed 43** — fine-tuned the
+  alternate-fold cross-hospital encoder with training-only H&E jitter
+  (strength 0.15).
+  - **Analysis:** validation/test predictions and a separate performance,
+    calibration, context-sensitivity, and donor audit report.
+- **RePe-style direction addition, seed 42** — run
+  `context-swap-hospital-vector-addition-seed42-20261130`; reused official-split
+  SimCLR and cross-hospital checkpoints and fitted frozen heads after adding
+  the hospital component: `z' = z + (z · d)d` (doubling its existing
+  component). No new pretraining. **Both subtraction and addition were run;
+  they are distinct experiments.**
+  - **Analysis:** validation/test tumor metrics and training-only
+    hospital-probe diagnostics.
+- **Context dose-response, seed 43 checkpoints** — inference only; baseline
+  and cross-hospital models, 512 patches per held-out split, context doses
+  0/25/50/75/100%, random and occupancy-matched donors from each training
+  hospital.
+  - **Analysis:** per-dose AUROC, AUPRC, Brier, prediction change, and feature
+    distance. This original run reports point estimates only; see the paired
+    slide-bootstrap rerun below.
+- **Dose-response slide-bootstrap rerun, Dec 1 2026** — inference only; reused
+  the seed-43 baseline and cross-hospital checkpoints from
+  `context-swap-generalization-pilot-fold4-test2-seed43` (train hospitals
+  0/1/3, validation 4, test 2). Evaluated the same 512 patches per split and
+  donor conditions as the original dose-response analysis, with 500
+  whole-slide bootstrap replicates, paired across models, doses, and donor
+  conditions within each split. No model training. CUDA was unavailable, so
+  inference ran on CPU.
+  - **Outputs:** 124 metric rows with percentile 95% intervals and valid
+    replicate counts, 63,488 aligned patch predictions, SVG, and metadata in
+    `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-generalization-pilot-fold4-test2-seed43/dose-response-slide-bootstrap-20261201-cpu/`.
+  - **Result example:** cross-hospital validation AUROC for a full context
+    swap with a random donor from hospital 0 was 0.5392 (95% slide-bootstrap
+    interval [0.4843, 0.6076]; 482 valid replicates). Intervals describe
+    within-run slide-sampling uncertainty and are conditional on the sampled
+    patches and selected donors.
+- **Context-to-representation mechanism, seed 42** — inference only; frozen
+  SimCLR and cross-hospital models, 512 validation centers, one donor per
+  training hospital.
+  - **Analysis:** prediction/feature changes and alignment with learned
+    hospital and random directions.
+- **Mechanism performance, seed 42** — inference only; original versus
+  swapped validation contexts.
+  - **Analysis:** paired AUROC, AUPRC, and Brier changes; 500 slide-cluster
+    bootstrap replicates.
+- **Same-hospital donor control, seed 42** — inference only; matched validation
+  centers across frozen SimCLR and cross-hospital models; validation-hospital
+  versus training-hospital donors.
+  - **Analysis:** donor-origin effects on predictions, features, direction
+    alignment, and paired metrics; 500 slide-cluster bootstrap replicates.
+    Jobs 15904923 and 15904984 completed; 15904984 is the final rerun.
+- **Data checks** — read-only WILDS split/label/hospital audit; visual check
+  of six training patches and six swaps.
+  - **Analysis:** confirmed centers were preserved; square seams were visible.
+    Not expert pathology review.
+- **I-JEPA, seed 42** — job 15904014 was running at 22:25 on Dec 1, at
+  pretraining epoch 37/50. No classifier, ViT control, or evaluation results
+  were present then.
+  - **Analysis:** pretraining loss logged; downstream evaluation and analysis
+    still pending.
+- **Completed Slurm jobs:** baseline 15644898; SimCLR 15673044; same-hospital
+  15673045; cross-hospital 15673046; hospital-diverse 15673047;
+  morphology-matched 15748683; main analyses 15748202, 15748496, 15748684,
+  15748942; alternate-fold models 15748941; H&E follow-up/analysis
+  15749052/15749053; dose response 15884538; mechanism 15904544; same-hospital
+  controls 15904923/15904984; direction addition 15905468.
+
+### Interrupted, failed, or not run
+
+- A planned five-fold, three-seed generalization batch produced no results:
+  eight jobs started but were canceled within 5–7 minutes; seven were canceled
+  before starting. The started runs left fold metadata only, no checkpoints,
+  predictions, or analyses.
+- Early training attempts 15539798 and 15644701 failed because no GPU was
+  available. SimCLR job 15644899 timed out and was continued from its saved
+  checkpoint in 15673044. The first analysis attempt (15673049) failed because
+  baseline prediction files lacked `slide_ids`; later analysis retries
+  completed. The morphology-matched run was canceled once (15748677), then
+  completed as 15748683.
+- Canceled-before-start jobs: 15641744, 15641858, 15644672, 15644782,
+  15672914, 15903969, and 15905380. GPU/CUDA smoke and preflight jobs
+  (15641694, 15644788, 15644795, 15673006) were checks, not research results.
+- No completed `vit-baseline`, GroupDRO, CORAL, multi-mosaic, or multi-seed
+  study artifacts were found. These remain unrun/proposed, not negative
+  results.
+
+## Results
+
+Metric order in each cell is **AUROC / AUPRC / Brier score**. Values are
+rounded to four decimals; Brier is lower-is-better. “Validation” and “test”
+are the held-out hospitals in that run's split.
+
+### Official WILDS split — seed 42
+
+| Condition | Validation | Test |
+|---|---:|---:|
+| Baseline | 0.9522 / 0.9507 / 0.0958 | 0.7926 / 0.8172 / 0.2784 |
+| SimCLR | 0.9069 / 0.8989 / 0.1414 | **0.8537 / 0.8756 / 0.2471** |
+| Same-hospital | 0.9397 / 0.9280 / 0.0989 | 0.7437 / 0.7380 / 0.3716 |
+| Cross-hospital | 0.9519 / 0.9497 / 0.0924 | 0.6485 / 0.6559 / 0.3984 |
+| Hospital-diverse | **0.9664 / 0.9652 / 0.0738** | 0.5581 / 0.6103 / 0.4069 |
+| Morphology-matched | 0.9245 / 0.9230 / 0.1217 | 0.7892 / 0.7681 / 0.3872 |
+| SimCLR frozen | 0.8802 / 0.8798 / 0.1756 | 0.8326 / 0.8346 / 0.2269 |
+| SimCLR hospital-projected | 0.8807 / 0.8815 / 0.1759 | 0.8332 / 0.8371 / 0.2249 |
+| SimCLR random-projected | 0.8801 / 0.8798 / 0.1756 | 0.8314 / 0.8336 / 0.2273 |
+| Cross-hospital frozen | 0.7821 / 0.7650 / 0.2079 | 0.7045 / 0.6801 / 0.2393 |
+| Cross-hospital hospital-projected | 0.7819 / 0.7651 / 0.2071 | 0.7026 / 0.6781 / 0.2413 |
+| Cross-hospital random-projected | 0.7821 / 0.7650 / 0.2078 | 0.7044 / 0.6799 / 0.2393 |
+| Hospital-diverse frozen | 0.7850 / 0.7685 / 0.2125 | 0.6958 / 0.6566 / 0.2481 |
+| Hospital-diverse hospital-projected | 0.7842 / 0.7679 / 0.2103 | 0.6961 / 0.6554 / 0.2503 |
+| Hospital-diverse random-projected | 0.7849 / 0.7684 / 0.2125 | 0.6960 / 0.6565 / 0.2480 |
+| Morphology-matched frozen | 0.8029 / 0.8066 / 0.1978 | 0.7074 / 0.6704 / 0.2393 |
+| Morphology-matched hospital-projected | 0.8028 / 0.8066 / 0.1975 | 0.7071 / 0.6696 / 0.2400 |
+| Morphology-matched random-projected | 0.8029 / 0.8066 / 0.1978 | 0.7074 / 0.6704 / 0.2393 |
+
+### Alternate fold — seed 43
+
+| Condition | Validation | Test |
+|---|---:|---:|
+| Baseline | 0.9133 / 0.9128 / 0.1918 | 0.5675 / 0.4847 / 0.5183 |
+| Cross-hospital | 0.2063 / 0.3492 / 0.5008 | 0.6055 / 0.5244 / 0.5006 |
+| Cross-hospital frozen | 0.7166 / 0.6319 / 0.2120 | 0.6896 / 0.6505 / 0.2338 |
+| Cross-hospital hospital-projected | 0.6990 / 0.6204 / 0.2216 | 0.7069 / 0.6650 / 0.2254 |
+| Cross-hospital random-projected | 0.7166 / 0.6320 / 0.2120 | 0.6897 / 0.6506 / 0.2337 |
+| Cross-hospital layer-4-only | 0.8827 / 0.8581 / 0.2122 | 0.7934 / 0.7547 / 0.2027 |
+| Cross-hospital center-only | 0.6309 / 0.5351 / 0.3861 | 0.6966 / 0.6354 / 0.3090 |
+| Cross-hospital context-only | 0.5686 / 0.5016 / 0.5005 | 0.5031 / 0.4485 / 0.5000 |
+| Cross-hospital stain-jittered classifier | **0.9878 / 0.9893 / 0.0622** | **0.9892 / 0.9910 / 0.0403** |
+| Stain-jittered SimCLR pretraining | 0.8078 / 0.8315 / 0.4000 | 0.9172 / 0.9324 / 0.2321 |
+| H&E concentration-jitter classifier | 0.8339 / 0.8031 / 0.4745 | 0.8791 / 0.8993 / 0.4670 |
+
+The stain-jittered classifier is the highest raw score observed, but is one
+seed on one alternate fold and has not been independently reproduced.
+
+### Hospital-direction addition — official split, seed 42
+
+| Condition | Validation | Test |
+|---|---:|---:|
+| SimCLR hospital-component added | 0.8803 / 0.8801 / 0.1760 | 0.8334 / 0.8354 / 0.2258 |
+| Cross-hospital hospital-component added | 0.7818 / 0.7645 / 0.2094 | 0.7078 / 0.6840 / 0.2366 |
+
+### Analysis and inference results
+
+- **Hospital-direction removal:** training-only hospital-probe accuracy
+  changed from 85.3% to 73.5% for SimCLR and 71.6% to 48.4% for
+  cross-hospital. Random projection changed these to 85.0% and 71.6%.
+  Tumor AUROC did not meaningfully improve. Primary validation interaction:
+  **−0.00061** (95% slide-bootstrap CI **[−0.00122, 0.00054]**, 500
+  replicates).
+- **Mechanism / donor-context performance:** across 512 validation centers,
+  mean absolute probability change / feature cosine distance was 0.4168 /
+  0.9098 for frozen SimCLR and 0.0061 / 0.0031 for frozen cross-hospital.
+  Swapping all training-hospital contexts changed SimCLR AUROC by −0.3597
+  (CI [−0.3949, −0.2323]), AUPRC by −0.3408 ([-0.4961, −0.1228]), and
+  Brier by +0.2241 ([+0.1482, +0.2643]). Cross-hospital changes were −0.0022
+  (AUROC; [-0.0059, −0.0006]), −0.0011 (AUPRC; [-0.0334, +0.0027]), and
+  +0.0011 (Brier; [+0.0007, +0.0020]). Each interval used 500 paired
+  slide-cluster bootstrap replicates.
+- **Same-hospital donor control:** mean absolute probability changes were
+  0.3746 (same-hospital) / 0.4168 (cross-hospital) for SimCLR and
+  0.0049 / 0.0061 for cross-hospital pretraining. The pretraining-by-donor-
+  origin interaction for probability change was −0.0411 (95% CI
+  [−0.1350, +0.0145]); feature-displacement and direction-alignment contrasts
+  are in the recorded CSVs.
+- **Morphology donor audit:** mean 4 x 4 occupancy-descriptor distance was
+  0.2317 for matched donors versus 0.5301 for random donors; matched distance
+  was lower in 97.07% of 1,536 pairs. This measures coarse occupancy, not
+  semantic histomorphology.
+- **Dose response:** 512 patches per split; each value below is mean AUROC at
+  100% replacement across the three donor hospitals (not pooled predictions).
+  The table reports the original pilot's point estimates; the
+  slide-bootstrap rerun and its per-condition confidence intervals are
+  recorded above.
+
+| Model / split | Original | Random donors | Occupancy-matched donors |
+|---|---:|---:|---:|
+| Baseline / validation | 0.920 | 0.577 | 0.458 |
+| Baseline / test | 0.617 | 0.519 | 0.544 |
+| Cross-hospital / validation | 0.173 | 0.534 | 0.382 |
+| Cross-hospital / test | 0.636 | 0.498 | 0.621 |
+
+Effects varied by model, held-out hospital, donor, and dose; full dose-level
+AUROC/AUPRC/Brier, probability-change, feature-distance, and prediction rows
+are in `.../context-swap-generalization-pilot-fold4-test2-seed43/dose-response/metrics.csv`.
+
+### Complete result artifacts
+
+- Official-split model metrics, paired comparisons, calibration, context
+  sensitivity, per-hospital metrics, primary interaction, and donor audit:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-resub-b200-20261122-5h/analysis/`
+- Alternate-fold metrics and diagnostics:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-generalization-pilot-fold4-test2-seed43/analysis/`
+  and `analysis-hed-augmentation/`
+- Mechanism pairs/summaries and paired performance:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-resub-b200-20261122-5h/mechanism-*/`
+- Same-hospital donor pairs, sensitivity, and performance contrasts:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-resub-b200-20261122-5h/hospital-context-control-final-seed42-20261130/`
+- Dose-response full grid and sample-aligned predictions:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-generalization-pilot-fold4-test2-seed43/dose-response/`
+- Dose-response slide-bootstrap intervals and aligned predictions:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-generalization-pilot-fold4-test2-seed43/dose-response-slide-bootstrap-20261201-cpu/`
+- Model results and prediction files for each run are retained beside these
+  analysis folders. These artifacts contain the full-precision values and
+  per-condition outputs behind the rounded summaries above.
