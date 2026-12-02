@@ -430,7 +430,8 @@ across donor draws, `dose-response-auroc.svg`, and `run_metadata.json`. Each
 donor draw keeps the selected donor fixed across doses; slide-bootstrap
 resamples are shared across models, draws, doses, and donor conditions within
 each split. Donor-draw summaries are descriptive, not confidence intervals.
-The SVG shows the first donor draw; use `donor_sensitivity.csv` to assess
+The SVG plots the mean AUROC across draws, the individual donor-draw estimates,
+and each draw's slide-bootstrap interval. `donor_sensitivity.csv` reports
 variation across draws. Slide-bootstrap intervals quantify
 within-hospital slide-sampling uncertainty only; they are conditional on the
 sampled patches and selected donor patches and do not capture training-seed or

@@ -573,16 +573,11 @@ def _write_dose_response_svg(
     path: Path,
     donor_replicates: int,
 ) -> None:
-    plotted_metrics = [
-        row
-        for row in metrics
-        if row["donor_mode"] != "original" and row["donor_replicate"] == 0
-    ]
     series_keys = sorted(
         {
             (row["model"], row["donor_mode"], row["donor_hospital"])
-            for row in plotted_metrics
-            if row["auroc"] is not None
+            for row in metrics
+            if row["donor_mode"] != "original" and row["auroc"] is not None
         },
         key=lambda item: (item[0], item[1], item[2]),
     )
@@ -618,12 +613,15 @@ def _write_dose_response_svg(
         ),
         (
             '<text x="660" y="59" text-anchor="middle" font-family="sans-serif" '
-            f'font-size="13">AUROC by realized context fraction; first of {donor_replicates} donor draws</text>'
+            f'font-size="12">Line: mean across {donor_replicates} donor draws; '
+            'dots and whiskers: individual draws and slide-bootstrap intervals</text>'
         ),
     ]
     for split_name, left in panel_lefts.items():
         panel_rows = [
-            row for row in plotted_metrics if row["split"] == split_name
+            row
+            for row in metrics
+            if row["split"] == split_name and row["donor_mode"] != "original"
         ]
         if not panel_rows:
             continue
@@ -683,51 +681,68 @@ def _write_dose_response_svg(
                     if (row["model"], row["donor_mode"], row["donor_hospital"]) == key
                     and row["auroc"] is not None
                 ),
-                key=lambda row: float(row["dose"]),
+                key=lambda row: (
+                    float(row["dose"]),
+                    int(row["donor_replicate"]),
+                ),
             )
             if not rows:
                 continue
-            points = [
-                (
-                    x0 + float(row["actual_context_fraction"]) * plot_width,
-                    y0 + (1 - float(row["auroc"])) * plot_height,
-                )
-                for row in rows
-            ]
             dash = ' stroke-dasharray="6 4"' if key[1] == "morphology-matched" else ""
             color = palette[series_index % len(palette)]
-            for row, (x, _) in zip(rows, points, strict=True):
-                lower = row["auroc_ci_lower"]
-                upper = row["auroc_ci_upper"]
-                if lower is None or upper is None:
-                    continue
-                lower_y = y0 + (1 - float(upper)) * plot_height
-                upper_y = y0 + (1 - float(lower)) * plot_height
-                parts.append(
-                    f'<line x1="{x:.1f}" y1="{lower_y:.1f}" x2="{x:.1f}" '
-                    f'y2="{upper_y:.1f}" stroke="{color}" stroke-width="1.5"/>'
-                )
-                parts.extend(
-                    [
-                        (
-                            f'<line x1="{x - 3:.1f}" y1="{lower_y:.1f}" '
-                            f'x2="{x + 3:.1f}" y2="{lower_y:.1f}" stroke="{color}"/>'
-                        ),
-                        (
-                            f'<line x1="{x - 3:.1f}" y1="{upper_y:.1f}" '
-                            f'x2="{x + 3:.1f}" y2="{upper_y:.1f}" stroke="{color}"/>'
-                        ),
-                    ]
-                )
-            point_list = " ".join(f"{x:.1f},{y:.1f}" for x, y in points)
+            mean_points: list[tuple[float, float]] = []
+            for dose in sorted({float(row["dose"]) for row in rows}):
+                dose_rows = [row for row in rows if float(row["dose"]) == dose]
+                fraction = float(dose_rows[0]["actual_context_fraction"])
+                x = x0 + fraction * plot_width
+                mean_auroc = float(np.mean([float(row["auroc"]) for row in dose_rows]))
+                mean_y = y0 + (1 - mean_auroc) * plot_height
+                mean_points.append((x, mean_y))
+                for row in dose_rows:
+                    replicate = int(row["donor_replicate"])
+                    x_offset = (
+                        0.0
+                        if donor_replicates == 1
+                        else 12.0
+                        * (replicate / (donor_replicates - 1) - 0.5)
+                    )
+                    draw_x = x + x_offset
+                    draw_y = y0 + (1 - float(row["auroc"])) * plot_height
+                    lower = row["auroc_ci_lower"]
+                    upper = row["auroc_ci_upper"]
+                    if lower is not None and upper is not None:
+                        lower_y = y0 + (1 - float(upper)) * plot_height
+                        upper_y = y0 + (1 - float(lower)) * plot_height
+                        parts.extend(
+                            [
+                                (
+                                    f'<line x1="{draw_x:.1f}" y1="{lower_y:.1f}" '
+                                    f'x2="{draw_x:.1f}" y2="{upper_y:.1f}" '
+                                    f'stroke="{color}" stroke-width="1" stroke-opacity="0.5"/>'
+                                ),
+                                (
+                                    f'<line x1="{draw_x - 2:.1f}" y1="{lower_y:.1f}" '
+                                    f'x2="{draw_x + 2:.1f}" y2="{lower_y:.1f}" '
+                                    f'stroke="{color}" stroke-opacity="0.5"/>'
+                                ),
+                                (
+                                    f'<line x1="{draw_x - 2:.1f}" y1="{upper_y:.1f}" '
+                                    f'x2="{draw_x + 2:.1f}" y2="{upper_y:.1f}" '
+                                    f'stroke="{color}" stroke-opacity="0.5"/>'
+                                ),
+                                (
+                                    f'<circle cx="{draw_x:.1f}" cy="{draw_y:.1f}" '
+                                    f'r="2" fill="{color}" fill-opacity="0.5"/>'
+                                ),
+                            ]
+                        )
+            point_list = " ".join(
+                f"{x:.1f},{y:.1f}" for x, y in mean_points
+            )
             parts.append(
                 f'<polyline points="{point_list}" fill="none" stroke="{color}" '
                 f'stroke-width="2"{dash}/>'
             )
-            for x, y in points:
-                parts.append(
-                    f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3" fill="{color}"/>'
-                )
     for index, key in enumerate(series_keys):
         column, row_index = index % 3, index // 3
         x, y = 55 + column * 425, legend_y + row_index * 25
@@ -746,9 +761,9 @@ def _write_dose_response_svg(
         [
             (
                 f'<text x="660" y="{height - 16}" text-anchor="middle" font-family="sans-serif" '
-                'font-size="10">Whiskers are 95% slide-bootstrap intervals. '
-                'Random donors are solid; occupancy-matched donors are dashed. '
-                'See donor_sensitivity.csv for across-draw variation.</text>'
+                'font-size="10">Individual-draw whiskers are 95% slide-bootstrap intervals, '
+                'conditional on that draw; spread of dots shows donor variation. '
+                'Random donors are solid; occupancy-matched donors are dashed.</text>'
             ),
             "</svg>",
         ]

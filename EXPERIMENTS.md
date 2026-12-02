@@ -76,7 +76,10 @@ across training seeds or a population of hospitals.
   `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-generalization-pilot-fold4-test2-seed43/dose-response-donor-repeats-20261201-cpu/`.
   - **Outputs:** 182 metric rows, 93,184 sample-aligned predictions with donor
     sample/slide IDs, and 300 donor-sensitivity summary rows. Each donor
-    selection remained fixed across doses for the same source patch.
+    selection remained fixed across doses for the same source patch. The
+    final SVG was regenerated from the saved metrics after the plot update; it
+    shows the mean across draws, individual-draw estimates, and their
+    conditional slide-bootstrap intervals. No new inference was needed.
   - **Result example:** at full replacement with random hospital-0 donors,
     cross-hospital validation AUROC averaged 0.5437 across the three donor
     selections (sample SD 0.0248; range 0.5215–0.5705). This describes

@@ -127,7 +127,9 @@ dose grid fixed. Each selected donor is reused at every dose for that source
 patch. `donor_sensitivity.csv` summarizes the mean, sample standard deviation,
 minimum, and maximum of each metric across donor draws; these are descriptive
 donor-selection summaries, not confidence intervals. The prediction file
-records donor sample and slide IDs so the selections are auditable.
+records donor sample and slide IDs so the selections are auditable. The
+dose-response plot uses the mean AUROC across draws as its line, with each
+draw's estimate and conditional slide-bootstrap interval shown separately.
 
 #### Completed exploratory pilot
 

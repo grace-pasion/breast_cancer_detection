@@ -67,6 +67,16 @@ def test_dose_response_writes_aligned_metrics_predictions_and_figure(
         },
         checkpoint_dir / "baseline-classifier.pt",
     )
+    cross_hospital_dir = run_dir / "cross-hospital"
+    cross_hospital_dir.mkdir()
+    torch.save(
+        {
+            "variant": "cross-hospital",
+            "seed": 17,
+            "state_dict": model.state_dict(),
+        },
+        cross_hospital_dir / "cross-hospital-classifier.pt",
+    )
     def load_tiny_checkpoint(checkpoint: dict[str, Any]) -> _TinyClassifier:
         state = checkpoint["state_dict"]
         model = _TinyClassifier(state.get("hospital_direction"))
@@ -79,13 +89,25 @@ def test_dose_response_writes_aligned_metrics_predictions_and_figure(
         load_tiny_checkpoint,
     )
     monkeypatch.setattr(dose_response, "load_camelyon17", lambda *_args, **_kwargs: splits)
+    bootstrap_weights_seen: list[np.ndarray] = []
+    original_bootstrap = dose_response._bootstrap_metric_intervals
+
+    def record_bootstrap_weights(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        bootstrap_weights_seen.append(args[4].copy())
+        return original_bootstrap(*args, **kwargs)
+
+    monkeypatch.setattr(
+        dose_response,
+        "_bootstrap_metric_intervals",
+        record_bootstrap_weights,
+    )
     output_dir = tmp_path / "dose-response"
 
     metadata = dose_response.run_dose_response(
         tmp_path,
         run_dir,
         output_dir,
-        variants=["baseline"],
+        variants=["baseline", "cross-hospital"],
         doses=(0.0, 1.0),
         split_names=("test",),
         sample_count=2,
@@ -102,9 +124,14 @@ def test_dose_response_writes_aligned_metrics_predictions_and_figure(
         predictions = list(csv.DictReader(predictions_file))
     with (output_dir / "donor_sensitivity.csv").open(newline="") as summary_file:
         donor_summary = list(csv.DictReader(summary_file))
-    assert len(metrics) == 17
-    assert len(predictions) == 34
-    assert len(donor_summary) == 40
+    assert len(metrics) == 34
+    assert len(predictions) == 68
+    assert len(donor_summary) == 80
+    assert len(bootstrap_weights_seen) == len(metrics)
+    assert all(
+        np.array_equal(bootstrap_weights_seen[0], weights)
+        for weights in bootstrap_weights_seen[1:]
+    )
     assert {row["donor_hospital"] for row in metrics if row["donor_hospital"]} == {"0", "3"}
     assert {row["sample_id"] for row in predictions} == {"0", "1"}
     assert metadata["training_seed"] == 17
@@ -118,10 +145,12 @@ def test_dose_response_writes_aligned_metrics_predictions_and_figure(
     assert all(int(row["auroc_ci_valid_replicates"]) > 0 for row in metrics)
     assert "auroc_ci_lower" in metrics[0]
     assert "auprc_ci_upper" in metrics[0]
-    assert "95% slide-bootstrap intervals" in (
-        output_dir / "dose-response-auroc.svg"
-    ).read_text()
-    ElementTree.parse(output_dir / "dose-response-auroc.svg")
+    svg_path = output_dir / "dose-response-auroc.svg"
+    svg_text = svg_path.read_text()
+    assert "mean across 2 donor draws" in svg_text
+    assert "95% slide-bootstrap intervals" in svg_text
+    assert 'r="2"' in svg_text
+    ElementTree.parse(svg_path)
     selected_donors: dict[tuple[str, str], set[str]] = {}
     for row in predictions:
         if row["donor_mode"] != "random" or row["donor_hospital"] != "0":
@@ -132,6 +161,27 @@ def test_dose_response_writes_aligned_metrics_predictions_and_figure(
     assert any(
         selected_donors[("0", sample_id)] != selected_donors[("1", sample_id)]
         for sample_id in ("0", "1")
+    )
+    sensitivity_row = next(
+        row
+        for row in donor_summary
+        if row["model"] == "baseline"
+        and row["donor_mode"] == "random"
+        and row["donor_hospital"] == "0"
+        and row["dose"] == "1.0"
+        and row["metric"] == "auroc"
+    )
+    matching_metrics = [
+        float(row["auroc"])
+        for row in metrics
+        if row["model"] == "baseline"
+        and row["donor_mode"] == "random"
+        and row["donor_hospital"] == "0"
+        and row["dose"] == "1.0"
+    ]
+    assert float(sensitivity_row["mean"]) == pytest.approx(np.mean(matching_metrics))
+    assert float(sensitivity_row["sample_std"]) == pytest.approx(
+        np.std(matching_metrics, ddof=1)
     )
 
     with pytest.raises(FileExistsError, match="Refusing to overwrite"):
