@@ -14,6 +14,7 @@ diagnostic tool**.
 
 - [Experiments](#experiments)
 - [RePe-style hospital-direction projection](#repe-style-hospital-direction-projection)
+- [Confidence-ranked selective prediction](#confidence-ranked-selective-prediction)
 - [Repository map](#repository-map)
 - [Setup](#setup)
 - [Prepare data on the CPU node](#prepare-data-on-the-cpu-node)
@@ -172,6 +173,8 @@ unique run directory; it does not modify standard-run outputs.
   [`analyze.py`](./src/context_swap/analyze.py), and
   [`summarize.py`](./src/context_swap/summarize.py) combine completed runs and
   produce reports.
+- [`selective_prediction.py`](./src/context_swap/selective_prediction.py)
+  evaluates confidence-ranked errors and paired slide-bootstrap comparisons.
 - [`scripts/`](./scripts) contains CPU data preparation and Slurm job scripts;
   [`tests/test_core.py`](./tests/test_core.py) contains CPU unit and integration
   tests.
@@ -459,6 +462,48 @@ sbatch --partition=cs3 --qos=cs scripts/dose_response.slurm \
 The job script checks the completed checkpoints and staged dataset, refuses to
 overwrite an existing dose-response output, and writes the normal Slurm logs
 under the experiment root.
+
+## Confidence-ranked selective prediction
+
+This inference-only analysis asks whether a model's confidence can identify
+which predictions are most likely to be wrong on an unseen hospital. It uses
+completed predictions in `results.json`; it does not train models, tune
+confidence thresholds, or select models from test results. The default models
+are `baseline`, `simclr`, and `cross-hospital`, and the default splits are
+validation and test. Models must have aligned sample, hospital, slide, and
+label IDs within each split.
+
+Confidence is `max(p, 1 - p)`, with positive predictions at `p >= 0.5`.
+Selective error rate is reported at 5%-increment coverage levels from 5% to
+100%. Predictions tied at the confidence cutoff are averaged as uniform
+random selections instead of being assigned an arbitrary order. The empirical
+area under the risk-coverage curve (AURC) averages expected error over all
+retained prefixes with the same tie handling. Paired comparisons report
+model-minus-baseline differences; negative differences indicate lower
+selective error or AURC for the comparison model.
+
+The analysis resamples whole slides with replacement within each hospital and
+uses the same resampled examples for every model in a paired comparison.
+Intervals describe within-run slide-sampling uncertainty only; they do not
+capture training-seed or hospital-population uncertainty. Test results are
+descriptive and do not support claims about a population of hospitals or
+clinical utility.
+
+```bash
+context-swap-selective-prediction \
+  --run-dir /path/to/completed-run \
+  --output-dir /path/to/new-selective-prediction \
+  --models baseline simclr cross-hospital \
+  --splits validation test \
+  --bootstrap-replicates 500 \
+  --seed 42
+```
+
+The output directory must be new. The analysis writes `selective_metrics.csv`
+with risk-coverage estimates and slide-bootstrap intervals,
+`paired_comparisons.csv` with paired differences from baseline,
+`risk-coverage.svg`, and `run_metadata.json` with the metric definitions,
+input run, and uncertainty limitations.
 
 ## Tests and checks
 

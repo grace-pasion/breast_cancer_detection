@@ -10,9 +10,13 @@ src/context_swap/data.py
 src/context_swap/dose_response.py
 src/context_swap/generalization.py
 src/context_swap/hed_augmentation.py
+src/context_swap/hospital_context_control.py
 src/context_swap/losses.py
+src/context_swap/mechanism.py
+src/context_swap/mechanism_performance.py
 src/context_swap/metrics.py
 src/context_swap/models.py
+src/context_swap/selective_prediction.py
 src/context_swap/summarize.py
 src/context_swap/train.py
 src/context_swap_breast_cancer.egg-info/PKG-INFO
@@ -24,3 +28,7 @@ src/context_swap_breast_cancer.egg-info/top_level.txt
 tests/test_core.py
 tests/test_dose_response.py
 tests/test_generalization.py
+tests/test_hospital_context_control.py
+tests/test_mechanism.py
+tests/test_mechanism_performance.py
+tests/test_selective_prediction.py

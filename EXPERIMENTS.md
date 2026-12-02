@@ -84,6 +84,27 @@ across training seeds or a population of hospitals.
     cross-hospital validation AUROC averaged 0.5437 across the three donor
     selections (sample SD 0.0248; range 0.5215–0.5705). This describes
     variation across these three donor draws, not a confidence interval.
+- **Confidence-ranked selective prediction, seed 42** — local CPU inference;
+  no Slurm job and no model training. Reuses official-split baseline, SimCLR,
+  and cross-hospital predictions from `context-swap-resub-b200-20261122-5h`;
+  validation hospital 1 and test hospital 2; 500 paired whole-slide bootstrap
+  replicates, bootstrap seed 42, confidence `max(p, 1 - p)`, and coverage grid
+  5%–100% in 5% increments. Test results are descriptive only.
+  - **Status:** completed locally after optimizing bootstrap resampling to
+    reuse confidence orderings and slide multiplicity weights. No model
+    training. Output:
+    `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-resub-b200-20261122-5h/selective-prediction-20261201-cpu/`.
+  - **Outputs:** 126 model/split/hospital/metric rows, 84 paired
+    model-minus-baseline rows, risk-coverage SVG, and metadata. All 500
+    bootstrap replicates were valid.
+  - **Result example:** on test hospital 2, SimCLR AURC was 0.1670 versus
+    baseline 0.2098; paired difference −0.0427 (95% slide-bootstrap interval
+    [−0.0575, −0.0136]). Cross-hospital AURC was 0.3612; paired difference
+    versus baseline +0.1514 ([+0.0398, +0.2542]). On validation hospital 1,
+    the cross-hospital-minus-baseline AURC difference was +0.0035
+    ([−0.0023, +0.0235]). Intervals describe within-run slide-sampling
+    uncertainty only and do not estimate seed or hospital-population
+    variability.
 - **Context-to-representation mechanism, seed 42** — inference only; frozen
   SimCLR and cross-hospital models, 512 validation centers, one donor per
   training hospital.
