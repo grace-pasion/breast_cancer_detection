@@ -114,6 +114,26 @@ across training seeds or a population of hospitals.
   swapped validation contexts.
   - **Analysis:** paired AUROC, AUPRC, and Brier changes; 500 slide-cluster
     bootstrap replicates.
+- **Directional context-bias summary, seed 42** — run
+  `directional-context-bias-seed42-20261203-local`; local CPU analysis (no
+  Slurm job), using the existing paired SimCLR-frozen and cross-hospital-frozen
+  mechanism predictions. Official WILDS split: training hospitals 0/3/4,
+  validation hospital 1; 512 paired validation centers, donors from training
+  hospitals 0/3/4, 500 slide-cluster bootstrap replicates, bootstrap seed 42.
+  No training or inference.
+  - **Status:** completed locally on 2026-12-03. No Slurm job. Output:
+    `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-resub-b200-20261122-5h/directional-context-bias-seed42-20261203-local/`.
+    `directional_context_bias.csv` contains 24 model/donor/label/metric rows;
+    all 500 slide-bootstrap replicates were valid for every row. Negative
+    source patches (label 0) had positive mean probability shifts for both
+    models and all donor hospitals; for SimCLR these ranged from +0.235 to
+    +0.383, versus +0.0011 to +0.0021 for cross-hospital pretraining.
+    Positive-source shifts for SimCLR were negative (−0.095 to −0.308), but
+    their intervals included zero. Cross-hospital positive-source shifts were
+    near zero; the hospital-0 interval was negative, while hospitals 3 and 4
+    included zero. Intervals describe slide-sampling uncertainty conditional
+    on these selected centers and donors, not variation across donor draws,
+    seeds, or hospitals.
 - **Same-hospital donor control, seed 42** — inference only; matched validation
   centers across frozen SimCLR and cross-hospital models; validation-hospital
   versus training-hospital donors.

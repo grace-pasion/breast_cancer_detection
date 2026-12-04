@@ -15,6 +15,7 @@ from torch.nn import functional as F
 from context_swap.config import ExperimentConfig
 from context_swap.data import CamelyonSplits, load_camelyon17, swap_context
 from context_swap.generalization import build_hospital_fold
+from context_swap.metrics import signed_logit_change
 from context_swap.models import BinaryClassifier, load_binary_classifier_checkpoint
 from context_swap.train import (
     _hospital_direction,
@@ -35,6 +36,8 @@ PAIR_FIELDS = (
     "donor_sample_id",
     "original_probability",
     "swapped_probability",
+    "signed_probability_change",
+    "signed_logit_change",
     "absolute_probability_change",
     "feature_displacement_l2",
     "feature_cosine_distance",
@@ -303,6 +306,13 @@ def run_context_mechanism(
                 "donor_sample_id": train_donors.sample_ids[donor_index],
                 "original_probability": original_probabilities[source_index],
                 "swapped_probability": float(swapped_probabilities[offset]),
+                "signed_probability_change": (
+                    float(swapped_probabilities[offset]) - original_probabilities[source_index]
+                ),
+                "signed_logit_change": signed_logit_change(
+                    original_probabilities[source_index],
+                    float(swapped_probabilities[offset]),
+                ),
                 "absolute_probability_change": abs(
                     float(swapped_probabilities[offset]) - original_probabilities[source_index]
                 ),

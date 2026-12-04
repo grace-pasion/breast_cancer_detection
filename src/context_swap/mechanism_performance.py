@@ -4,15 +4,20 @@ import argparse
 import csv
 import json
 import math
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from context_swap.metrics import binary_classification_metrics
+from context_swap.metrics import (
+    LOGIT_CLIP_EPSILON,
+    binary_classification_metrics,
+    signed_logit_change,
+)
 
 METRICS = ("auroc", "auprc", "brier_score")
+DIRECTIONAL_METRICS = ("signed_probability_change", "signed_logit_change")
 REQUIRED_FIELDS = {
     "sample_id",
     "slide_id",
@@ -84,6 +89,10 @@ def _read_pairs(path: Path) -> tuple[str, dict[str, dict[str, Any]]]:
             "donor_sample_id": donor_sample_id,
             "original_probability": original_probability,
             "swapped_probability": swapped_probability,
+            "signed_probability_change": swapped_probability - original_probability,
+            "signed_logit_change": signed_logit_change(
+                original_probability, swapped_probability
+            ),
         }
         for field in (
             "absolute_probability_change",
@@ -199,6 +208,118 @@ def _summarize_metric(
         "ci_95_upper": upper,
         "bootstrap_replicates": bootstrap_replicates,
         "valid_replicates": len(valid),
+    }
+
+
+def _directional_sample_values(
+    pairs: dict[str, dict[str, Any]],
+) -> tuple[dict[tuple[int, int, str], dict[str, float]], dict[tuple[int, int], int]]:
+    values_by_center: dict[tuple[int, int, str], dict[str, list[float]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    pair_counts: Counter[tuple[int, int]] = Counter()
+    for row in pairs.values():
+        group = (row["donor_hospital"], row["label"])
+        sample_id = row["sample_id"]
+        values_by_center[(*group, "signed_probability_change")][sample_id].append(
+            row["signed_probability_change"]
+        )
+        values_by_center[(*group, "signed_logit_change")][sample_id].append(
+            row["signed_logit_change"]
+        )
+        pair_counts[group] += 1
+    return (
+        {
+            group: {
+                sample_id: float(np.mean(sample_values))
+                for sample_id, sample_values in by_sample.items()
+            }
+            for group, by_sample in values_by_center.items()
+        },
+        dict(pair_counts),
+    )
+
+
+def _weighted_directional_estimates(
+    sample_values: dict[tuple[int, int, str], dict[str, float]],
+    selected_sample_ids: list[str],
+) -> dict[tuple[int, int, str], float | None]:
+    weights = Counter(selected_sample_ids)
+    estimates: dict[tuple[int, int, str], float | None] = {}
+    for group, values_by_sample in sample_values.items():
+        included = [
+            (value, weights[sample_id])
+            for sample_id, value in values_by_sample.items()
+            if weights[sample_id]
+        ]
+        total_weight = sum(weight for _, weight in included)
+        estimates[group] = (
+            sum(value * weight for value, weight in included) / total_weight
+            if total_weight
+            else None
+        )
+    return estimates
+
+
+def _write_directional_context_bias(
+    output_dir: Path,
+    model_data: dict[str, dict[str, Any]],
+    bootstrap_sample_ids: list[list[str]],
+    bootstrap_replicates: int,
+) -> dict[str, Any]:
+    output_path = output_dir / "directional_context_bias.csv"
+    fields = (
+        "variant",
+        "donor_hospital",
+        "source_label",
+        "metric",
+        "estimate",
+        "ci_95_lower",
+        "ci_95_upper",
+        "unique_centers",
+        "prediction_count",
+        "bootstrap_replicates",
+        "valid_replicates",
+    )
+    rows_written = 0
+    with output_path.open("w", newline="") as file:
+        writer = csv.DictWriter(file, fieldnames=fields)
+        writer.writeheader()
+        for variant, data in model_data.items():
+            sample_values, pair_counts = _directional_sample_values(data["pairs"])
+            point_estimates = _weighted_directional_estimates(
+                sample_values, list(data["samples"])
+            )
+            replicate_estimates = [
+                _weighted_directional_estimates(sample_values, sample_ids)
+                for sample_ids in bootstrap_sample_ids
+            ]
+            for group, center_values in sorted(sample_values.items()):
+                donor_hospital, source_label, metric = group
+                summary = _summarize_metric(
+                    point_estimates[group],
+                    [replicate[group] for replicate in replicate_estimates],
+                    bootstrap_replicates,
+                )
+                writer.writerow(
+                    {
+                        "variant": variant,
+                        "donor_hospital": donor_hospital,
+                        "source_label": source_label,
+                        "metric": metric,
+                        **summary,
+                        "unique_centers": len(center_values),
+                        "prediction_count": pair_counts[(donor_hospital, source_label)],
+                    }
+                )
+                rows_written += 1
+    return {
+        "output": output_path.name,
+        "rows": rows_written,
+        "metrics": list(DIRECTIONAL_METRICS),
+        "change_definition": "context-swapped minus original prediction",
+        "positive_change_interpretation": "shift toward a tumor prediction",
+        "logit_clip_epsilon": LOGIT_CLIP_EPSILON,
     }
 
 
@@ -459,9 +580,11 @@ def run_mechanism_performance(
     bootstrap_values: dict[str, list[dict[str, dict[str, float | None]]]] = {
         variant: [] for variant in model_data
     }
+    bootstrap_sample_ids: list[list[str]] = []
     reference_data = next(iter(model_data.values()))
     for _ in range(bootstrap_replicates):
         sample_ids = _bootstrap_sample_ids(reference_data["samples"], rng)
+        bootstrap_sample_ids.append(sample_ids)
         for variant, data in model_data.items():
             bootstrap_values[variant].append(
                 _evaluate_conditions(
@@ -473,7 +596,7 @@ def run_mechanism_performance(
             )
 
     output_dir.mkdir(parents=True)
-    return _write_analysis(
+    metadata = _write_analysis(
         output_dir,
         model_data,
         bootstrap_values,
@@ -481,6 +604,16 @@ def run_mechanism_performance(
         bootstrap_replicates,
         seed,
     )
+    metadata["directional_context_bias"] = _write_directional_context_bias(
+        output_dir,
+        model_data,
+        bootstrap_sample_ids,
+        bootstrap_replicates,
+    )
+    (output_dir / "run_metadata.json").write_text(
+        json.dumps(metadata, indent=2, sort_keys=True) + "\n"
+    )
+    return metadata
 
 
 def main() -> None:

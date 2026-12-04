@@ -52,8 +52,9 @@ must be new; existing results are never overwritten.
 ## Outputs
 
 - `mechanism_pairs.csv`: one row per validation center and training donor,
-  with stable sample/slide IDs, donor hospital, prediction change, raw-feature
-  displacement, and alignment with hospital and random directions.
+  with stable sample/slide IDs, donor hospital, original and swapped
+  probabilities, signed probability/logit changes, raw-feature displacement,
+  and alignment with hospital and random directions.
 - `mechanism_summary.csv`: mean changes and alignments grouped by donor
   hospital.
 - `run_metadata.json`: checkpoint, seeds, split, sampled counts, and direction
@@ -62,4 +63,7 @@ must be new; existing results are never overwritten.
 Interpret lower prediction/feature changes as reduced sensitivity to the
 sampled donor contexts, and interpret direction alignment as descriptive
 evidence of a possible mechanism—not proof of causality or generalization to
-other hospitals.
+other hospitals. Signed changes are context-swapped minus original: positive
+values indicate a shift toward a tumor prediction, and negative values a shift
+away from one. Logit changes clip probabilities to `[1e-7, 1 - 1e-7]` so
+endpoint predictions remain finite.

@@ -106,6 +106,14 @@ def test_context_mechanism_writes_paired_validation_and_donor_hospital_results(
     assert len(pairs) == 4
     assert {row["donor_hospital"] for row in pairs} == {"0", "3"}
     assert {row["sample_id"] for row in pairs} == {"0", "1"}
+    for row in pairs:
+        expected_change = float(row["swapped_probability"]) - float(row["original_probability"])
+        assert float(row["signed_probability_change"]) == pytest.approx(expected_change)
+        assert float(row["signed_logit_change"]) == pytest.approx(
+            mechanism.signed_logit_change(
+                float(row["original_probability"]), float(row["swapped_probability"])
+            )
+        )
     assert len(summary) == 2
     assert metadata["retraining"] is False
     assert metadata["training_seed"] == 17

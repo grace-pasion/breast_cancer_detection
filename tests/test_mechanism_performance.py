@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 from pathlib import Path
 
 import pytest
 
 from context_swap.mechanism_performance import run_mechanism_performance
+from context_swap.metrics import signed_logit_change
 
 
 def _write_pairs(path: Path, variant: str, offset: float = 0.0) -> None:
@@ -49,7 +51,7 @@ def test_mechanism_performance_outputs_paired_slide_bootstrap(
     simclr_pairs = tmp_path / "simclr.csv"
     cross_pairs = tmp_path / "cross.csv"
     _write_pairs(simclr_pairs, "simclr-frozen", offset=0.1)
-    _write_pairs(cross_pairs, "cross-hospital-frozen", offset=0.0)
+    _write_pairs(cross_pairs, "cross-hospital-frozen", offset=-0.05)
     output_dir = tmp_path / "performance"
 
     metadata = run_mechanism_performance(
@@ -64,6 +66,8 @@ def test_mechanism_performance_outputs_paired_slide_bootstrap(
         metrics = list(csv.DictReader(file))
     with (output_dir / "paired_metric_changes.csv").open(newline="") as file:
         changes = list(csv.DictReader(file))
+    with (output_dir / "directional_context_bias.csv").open(newline="") as file:
+        directional = list(csv.DictReader(file))
     saved_metadata = json.loads((output_dir / "run_metadata.json").read_text())
 
     original_auroc = next(
@@ -90,9 +94,46 @@ def test_mechanism_performance_outputs_paired_slide_bootstrap(
     assert metadata["paired"] is True
     assert metadata["bootstrap_replicates"] == 25
     assert saved_metadata["bootstrap_unit"].startswith("whole validation slides")
+    assert len(directional) == 16
+    cross_hospital_probability_change = next(
+        row
+        for row in directional
+        if row["variant"] == "cross-hospital-frozen"
+        and row["donor_hospital"] == "3"
+        and row["source_label"] == "1"
+        and row["metric"] == "signed_probability_change"
+    )
+    assert float(cross_hospital_probability_change["estimate"]) == pytest.approx(-0.05)
+    assert float(cross_hospital_probability_change["ci_95_lower"]) == pytest.approx(-0.05)
+    assert float(cross_hospital_probability_change["ci_95_upper"]) == pytest.approx(-0.05)
+    assert int(cross_hospital_probability_change["valid_replicates"]) == 25
+    cross_hospital_logit_change = next(
+        row
+        for row in directional
+        if row["variant"] == "cross-hospital-frozen"
+        and row["donor_hospital"] == "3"
+        and row["source_label"] == "1"
+        and row["metric"] == "signed_logit_change"
+    )
+    expected_logit_change = (
+        signed_logit_change(0.9, 0.85) + signed_logit_change(0.8, 0.75)
+    ) / 2
+    assert float(cross_hospital_logit_change["estimate"]) == pytest.approx(
+        expected_logit_change
+    )
+    assert float(cross_hospital_logit_change["estimate"]) < 0
+    assert saved_metadata["directional_context_bias"]["logit_clip_epsilon"] == 1e-7
 
     with pytest.raises(FileExistsError, match="Refusing to overwrite"):
         run_mechanism_performance(simclr_pairs, cross_pairs, output_dir)
+
+
+def test_signed_logit_change_handles_probability_endpoints() -> None:
+    change = signed_logit_change(0.0, 1.0)
+
+    assert math.isfinite(change)
+    assert change > 0
+    assert signed_logit_change(1.0, 0.0) == pytest.approx(-change)
 
 
 def test_mechanism_performance_rejects_misaligned_donor_pairs(tmp_path: Path) -> None:

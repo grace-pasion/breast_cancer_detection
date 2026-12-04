@@ -3,6 +3,18 @@ from __future__ import annotations
 import numpy as np
 from sklearn.metrics import average_precision_score, roc_auc_score
 
+LOGIT_CLIP_EPSILON = 1e-7
+
+
+def signed_logit_change(original: float, perturbed: float) -> float:
+    """Return perturbed-minus-original log odds with finite endpoint handling."""
+    probabilities = np.asarray([original, perturbed], dtype=np.float64)
+    if not np.isfinite(probabilities).all() or ((probabilities < 0) | (probabilities > 1)).any():
+        raise ValueError("Probabilities must be finite values in [0, 1].")
+    clipped = np.clip(probabilities, LOGIT_CLIP_EPSILON, 1 - LOGIT_CLIP_EPSILON)
+    logits = np.log(clipped) - np.log1p(-clipped)
+    return float(logits[1] - logits[0])
+
 
 def binary_classification_metrics(
     labels: list[int] | np.ndarray,

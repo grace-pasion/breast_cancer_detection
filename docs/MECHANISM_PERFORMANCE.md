@@ -19,6 +19,16 @@ the context-level prediction distribution, not additional independent
 validation patches. This single-seed, single-validation-hospital analysis
 does not quantify seed-to-seed or hospital-population uncertainty.
 
+The directional-context-bias output complements absolute sensitivity by
+reporting the mean signed change in probability and log odds, grouped by
+donor hospital and source tumor label. Changes are context-swapped minus
+original; positive values move toward a tumor prediction. Donor replicates
+are first averaged within each center so centers, rather than donor draws,
+receive equal weight. Its percentile intervals use the same paired
+whole-slide resamples. The logit calculation clips probabilities to
+`[1e-7, 1 - 1e-7]`. These are descriptive diagnostics and do not establish
+causality.
+
 ## Run
 
 ```bash
@@ -39,9 +49,13 @@ output directory must be new; existing outputs are never overwritten.
   for original, donor-specific, and pooled swapped predictions.
 - `paired_metric_changes.csv`: paired swapped-minus-original changes and
   cross-hospital-minus-SimCLR contrasts, with valid bootstrap replicate counts.
+- `directional_context_bias.csv`: signed probability/logit changes and
+  slide-bootstrap intervals for each model, donor hospital, and source label.
 - `run_metadata.json`: model names, validation hospitals, bootstrap settings,
-  and the resampling unit.
+  resampling unit, and directional-analysis definitions.
 
 For AUROC/AUPRC, positive changes indicate improved discrimination; for Brier
 score, negative changes indicate improved calibration error. Interpret all
-results as validation-only, single-seed descriptive evidence.
+results as validation-only, single-seed descriptive evidence. Existing pair
+files without signed-change columns remain valid inputs; the analysis derives
+signed changes from their original and swapped probabilities.
