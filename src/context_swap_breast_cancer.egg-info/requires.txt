@@ -1,9 +1,0 @@
-numpy>=1.24
-Pillow>=10.0
-scikit-learn>=1.4
-torch>=2.2
-wilds>=2.0.0
-
-[dev]
-pytest>=8.0
-ruff>=0.5

@@ -183,6 +183,10 @@ unique run directory; it does not modify standard-run outputs.
   [`docs/PAPER_OUTLINE.md`](./docs/PAPER_OUTLINE.md) provides a manuscript
   scaffold, and [`docs/references.bib`](./docs/references.bib) collects
   starting citations.
+- [`docs/README.md`](./docs/README.md) is the navigation guide for project,
+  experiment, methods, and manuscript documentation.
+- [`AGENTS.md`](./AGENTS.md) contains contributor instructions, including the
+  experiment-recording requirements.
 - [`pyproject.toml`](./pyproject.toml) defines dependencies and
   [`uv.lock`](./uv.lock) locks their resolved versions.
 
