@@ -7,6 +7,53 @@ across training seeds or a population of hospitals.
 
 ## Experiments run
 
+- **Context-by-projection full CPU analysis, seed 42** — run
+  `context-projection-interaction-official-seed42-20261204-cpu-full`; official
+  WILDS split (train hospitals 0/3/4, validation hospital 1, test hospital 2);
+  512 validation sources, up to 512 training features per hospital, batch size
+  64, 500 paired slide-bootstrap replicates. It compares SimCLR and
+  cross-hospital frozen encoders, hospital and matched random directions at
+  projection strengths 0/0.5/1, and original/hard-swap/4-pixel/8-pixel
+  feathered context views. Inference and logistic-head fitting only; no
+  pretraining, fine-tuning, or test evaluation. Output:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-resub-b200-20261122-5h/context-projection-interaction-official-seed42-20261204-cpu-full/`.
+  - **Status:** completed locally on CPU; no Slurm job ID. No model training
+    or test evaluation. The output contains 73,728 aligned prediction rows,
+    144 condition-metric rows, 108 context-effect rows, 72 context-by-
+    projection interaction rows, and run metadata. All 500 slide-bootstrap
+    replicates were valid for the reported comparisons.
+  - **Result example:** for SimCLR, full hospital-direction removal changed
+    the hard-swap AUROC context effect by +0.0012 (95% paired slide-bootstrap
+    interval [−0.0056, +0.0079]) and mean absolute probability-change effect
+    by −0.0020 ([-0.0037, +0.0001]) relative to strength zero. The Brier
+    context-effect interaction was −0.0018 ([-0.0039, −0.0004]). The
+    corresponding cross-hospital sensitivity interaction was −0.0000
+    ([-0.0002, +0.0001]). These are single-seed, single-validation-hospital
+    results conditional on sampled patches and donors; do not treat them as
+    evidence of broad hospital generalization or a confirmed sensitivity
+    reduction.
+- **Context-by-projection CPU smoke analysis, seed 42** — run
+  `context-projection-interaction-official-seed42-20261204-cpu-smoke`; official
+  WILDS split (train hospitals 0/3/4, validation hospital 1, test hospital 2);
+  32 validation sources, up to 16 training features per hospital, batch size
+  16, 100 paired slide-bootstrap replicates. It compares SimCLR and
+  cross-hospital frozen encoders, hospital and matched random directions at
+  projection strengths 0/0.5/1, and original/hard-swap/4-pixel/8-pixel
+  feathered context views. Inference and logistic-head fitting only; no
+  pretraining, fine-tuning, or test evaluation. Output:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-resub-b200-20261122-5h/context-projection-interaction-official-seed42-20261204-cpu-smoke/`.
+  - **Status:** completed locally on CPU; no Slurm job ID. No model training
+    or test evaluation. The output contains 4,608 aligned prediction rows,
+    144 condition-metric rows, 108 context-effect rows, 72 context-by-
+    projection interaction rows, and run metadata.
+  - **Smoke result:** at full hospital-direction removal, the hard-swap
+    probability-sensitivity interaction versus strength zero was −0.0029
+    (95% paired slide-bootstrap interval [−0.0136, +0.0030]) for SimCLR and
+    −0.0003 ([-0.0045, +0.0031]) for cross-hospital pretraining. Both
+    intervals include zero. These estimates use only 32 validation sources
+    and 100 bootstrap replicates; they are a pipeline smoke check, not
+    evidence that projection reduces context sensitivity. Rerun with the
+    planned 512-source sample and 500 replicates before interpreting results.
 - **Official WILDS, seed 42** — run `context-swap-resub-b200-20261122-5h`;
   train hospitals 0/3/4, validation 1, test 2; 50 pretraining and 20 classifier
   epochs, batch 128, learning rate 3e-4.

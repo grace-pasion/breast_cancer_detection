@@ -59,8 +59,12 @@ class _PairedInput:
     donor_hospital: int
 
 
-def _load_splits(data_dir: Path, run_dir: Path) -> tuple[CamelyonSplits, dict[str, Any]]:
-    official = load_camelyon17(data_dir, download=False)
+def _load_splits(
+    data_dir: Path,
+    run_dir: Path,
+    download: bool = False,
+) -> tuple[CamelyonSplits, dict[str, Any]]:
+    official = load_camelyon17(data_dir, download=download)
     metadata_path = run_dir / "fold_metadata.json"
     if not metadata_path.exists():
         return official, {"split_type": "official"}

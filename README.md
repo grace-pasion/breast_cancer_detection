@@ -467,6 +467,45 @@ random directions. Outputs are `projection_frontier.csv`,
 not already exist. Test evaluation is omitted unless `--test-strength` is
 provided.
 
+## Joint context and projection analysis
+
+This inference-only analysis tests whether hospital-direction projection
+changes sensitivity to spatial context. For each frozen SimCLR-family encoder,
+it fits lightweight logistic-regression heads on training features projected
+at strengths 0, 0.5, and 1, using both the training-derived hospital direction
+and a matched random direction. On the validation hospital, it compares
+original images with hard-swapped and 4-/8-pixel feathered context views.
+Each validation source and training-only donor pair is reused across every
+direction, strength, and context condition. Tumor labels are used to fit heads
+on the training split only; validation labels are used only for metrics. The
+test split is not evaluated and no model is trained.
+
+Run on a completed training run containing `simclr-simclr.pt` and
+`cross-hospital-simclr.pt` checkpoints:
+
+```bash
+.venv/bin/python -m context_swap.context_projection \
+  --data-dir /path/to/camelyon17-data \
+  --run-dir /path/to/completed-run \
+  --output-dir /path/to/new-context-projection-analysis \
+  --sample-count 512 \
+  --bootstrap-replicates 500 \
+  --device cpu \
+  --seed 42
+```
+
+The analysis reports AUROC, Brier score, and mean absolute probability change
+with paired validation-slide bootstrap intervals. `context_effects.csv`
+compares each swapped condition with the original view at the same projection
+strength. `context_projection_interactions.csv` reports the difference in
+context effects between each nonzero strength and strength zero; for
+probability sensitivity, negative values indicate less change under the
+context intervention. Outputs also include aligned `predictions.csv`,
+`context_projection_metrics.csv`, and `run_metadata.json`. Intervals quantify
+validation-slide sampling uncertainty conditional on the selected checkpoints,
+source patches, and donor patches; they do not estimate training-seed or
+hospital-population uncertainty. The output directory must not already exist.
+
 ## Context-swap seam sensitivity
 
 This inference-only analysis compares the same validation source patches and
