@@ -218,6 +218,19 @@ strength as a pre-registered design decision; if it is tuned, use training
 data only. Call it “RePe-style” unless the procedure matches a cited RePe
 method precisely.
 
+### Projection-strength frontier
+
+An inference-only analysis now evaluates partial removal strengths from zero
+to full removal, against matched random-direction controls. It extracts
+training and validation features from completed SimCLR-family checkpoints,
+fits lightweight logistic-regression tumor heads, and reports validation AUROC
+against training-only hospital-probe accuracy. This makes the trade-off
+visible without repeating pretraining or fine-tuning. Candidate strength
+selection is validation-only; test evaluation is opt-in and limited to the
+single strength selected from validation. This analysis is implemented but
+has not been run, so it is not evidence that partial suppression improves
+generalization.
+
 ### 3. Two class-method candidates
 
 - **GroupDRO:** optimize worst-group training loss over the three training

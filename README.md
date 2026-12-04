@@ -21,6 +21,7 @@ diagnostic tool**.
 - [Run locally](#run)
 - [Slurm training](#slurm-training)
 - [Cross-hospital generalization folds](#cross-hospital-generalization-folds)
+- [Hospital-direction projection-strength frontier](#hospital-direction-projection-strength-frontier)
 - [Context-swap seam sensitivity](#context-swap-seam-sensitivity)
 - [Tests and checks](#tests-and-checks)
 - [Implementation notes](#implementation-notes)
@@ -180,6 +181,9 @@ unique run directory; it does not modify standard-run outputs.
   produce reports.
 - [`selective_prediction.py`](./src/context_swap/selective_prediction.py)
   evaluates confidence-ranked errors and paired slide-bootstrap comparisons.
+- [`projection_frontier.py`](./src/context_swap/projection_frontier.py)
+  evaluates partial hospital-direction removal using frozen features and
+  lightweight linear heads.
 - [`scripts/`](./scripts) contains CPU data preparation and Slurm job scripts;
   [`tests/test_core.py`](./tests/test_core.py) contains CPU unit and integration
   tests.
@@ -421,6 +425,47 @@ the matched and same-donor-hospital random descriptor distances, plus
 source/donor-hospital pair counts. These donor diagnostics are descriptive
 training-pool audits, not inferential tests or evidence of semantic histology
 matching.
+
+## Hospital-direction projection-strength frontier
+
+This inference-only analysis extends full hospital-direction removal and
+random-direction controls with partial removal strengths. It extracts features
+once per frozen SimCLR encoder, estimates the hospital direction from sampled
+training features only, and fits a lightweight logistic-regression tumor head
+for each direction/strength pair. It does not pretrain or fine-tune an encoder.
+The default strengths are 0, 0.25, 0.5, 0.75, and 1; strength 0 leaves
+features unchanged, while strength 1 removes the full component.
+
+The initial sweep evaluates validation only. The SVG plots validation AUROC
+against hospital-probe accuracy, and the CSV includes AUROC, AUPRC, Brier
+score, and the fraction of training-feature variance removed. Choose a
+candidate strength from validation before optionally running a final test
+evaluation. Test metrics are calculated only for that explicitly selected
+strength and its matched random-direction control; the program never chooses
+a strength from test results.
+
+```bash
+.venv/bin/python -m context_swap.projection_frontier \
+  --data-dir /path/to/camelyon17-data \
+  --run-dir /path/to/completed-run \
+  --output-dir /path/to/new-projection-frontier \
+  --variants simclr cross-hospital \
+  --sample-count 512 \
+  --device cpu \
+  --seed 42
+```
+
+By default, the tool uses up to 512 training features per hospital and 512
+validation patches. Use `--sample-count 0` for the full validation split.
+Checkpoint files are found under either
+`<run-dir>/<variant>/<variant>-simclr.pt` or
+`<run-dir>/<variant>-simclr.pt`. To evaluate a validation-selected strength
+on the test hospital, use a fresh output directory and pass, for example,
+`--test-strength 0.5`; this evaluates only that strength for the hospital and
+random directions. Outputs are `projection_frontier.csv`,
+`projection_frontier.svg`, and `run_metadata.json`. The output directory must
+not already exist. Test evaluation is omitted unless `--test-strength` is
+provided.
 
 ## Context-swap seam sensitivity
 

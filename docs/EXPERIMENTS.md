@@ -278,6 +278,29 @@ seed on one alternate fold and has not been independently reproduced.
 
 ### Analysis and inference results
 
+- **Projection-strength frontier (submitted local CPU; no Slurm job ID)** —
+  run `projection-frontier-official-seed42-20261203-cpu`; SimCLR and
+  cross-hospital checkpoints from the official WILDS seed-42 run. Strengths
+  0/0.25/0.5/0.75/1; up to 512 training features per hospital and 512
+  validation patches; seed 42. Frozen-encoder feature extraction and
+  logistic-head analysis only; no pretraining, fine-tuning, or test evaluation.
+  - **Preflight:** all 93 tests passed; the official splits and both
+    checkpoints loaded successfully. The split contains 302,436 train,
+    34,904 validation, and 85,054 test patches; hospitals are 0/3/4, 1, and 2,
+    respectively.
+  - **Output:** `/home/gpasion0/nobackup/archive/context-swap/runs/projection-frontier-official-seed42-20261203-cpu/`.
+  - **Status:** completed locally on CPU; no model training and no test
+    evaluation. The 20 validation-only rows and plot are in the output
+    directory above. This is a deterministic 512-patch sample with no
+    bootstrap intervals, so treat the small AUROC differences as descriptive.
+  - **Validation result:** hospital-direction removal reduced training
+    hospital-probe accuracy from 85.3% to 73.2% for SimCLR and from 71.6% to
+    48.4% for cross-hospital pretraining at strength 1.0. AUROC changed only
+    from 0.8223 to 0.8238 for SimCLR and 0.7483 to 0.7493 for cross-hospital.
+    Partial strengths retained nearly the same AUROC and generally reduced
+    probe accuracy much less; the random-direction control did not reproduce
+    the large probe reduction. This sample does not establish a meaningful
+    performance gain or select a strength for test evaluation.
 - **Hospital-direction removal:** training-only hospital-probe accuracy
   changed from 85.3% to 73.5% for SimCLR and 71.6% to 48.4% for
   cross-hospital. Random projection changed these to 85.0% and 71.6%.
