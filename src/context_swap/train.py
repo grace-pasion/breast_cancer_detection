@@ -449,9 +449,15 @@ def _projection_vector(mode: str, hospital_direction: torch.Tensor, seed: int) -
     raise ValueError(f"Unknown projection mode: {mode}")
 
 
-def _project_features(features: torch.Tensor, direction: torch.Tensor) -> torch.Tensor:
+def _project_features(
+    features: torch.Tensor,
+    direction: torch.Tensor,
+    strength: float = 1.0,
+) -> torch.Tensor:
+    if not math.isfinite(strength) or not 0 <= strength <= 1:
+        raise ValueError("Projection strength must be finite and between zero and one.")
     direction = F.normalize(direction, dim=0)
-    return features - (features @ direction[:, None]) * direction[None, :]
+    return features - strength * (features @ direction[:, None]) * direction[None, :]
 
 
 def _add_direction_component(features: torch.Tensor, direction: torch.Tensor) -> torch.Tensor:
