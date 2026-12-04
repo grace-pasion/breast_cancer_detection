@@ -50,7 +50,7 @@ context-sensitivity donors are balanced across training hospitals. The
 reliability diagnostics, and mean absolute prediction change across
 training-donor contexts. The analysis report also includes a training-only
 morphology-donor audit and slide-cluster bootstrap intervals. See the
-[README](./README.md) for run details and implementation constraints.
+[README](../README.md) for run details and implementation constraints.
 
 ## Proposed additions
 

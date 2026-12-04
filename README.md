@@ -1,7 +1,7 @@
 # Context-Swap Learning for Breast Cancer Detection
 
 This project implements the experiments in
-[`CS674_Final_Project_Proposal.pdf`](./CS674_Final_Project_Proposal.pdf). It
+[`CS674_Final_Project_Proposal.pdf`](./docs/CS674_Final_Project_Proposal.pdf). It
 compares a ResNet-18 tumor classifier with five SimCLR-pretrained classifiers
 on the public Camelyon17-WILDS lymph-node histopathology dataset.
 
@@ -23,9 +23,9 @@ diagnostic tool**.
 - [Cross-hospital generalization folds](#cross-hospital-generalization-folds)
 - [Tests and checks](#tests-and-checks)
 - [Implementation notes](#implementation-notes)
-- [Completed experiment record](./EXPERIMENTS.md)
-- [Study proposal](./PROJECT.md)
-- [Paper outline](./PAPER_OUTLINE.md)
+- [Completed experiment record](./docs/EXPERIMENTS.md)
+- [Study proposal](./docs/PROJECT.md)
+- [Paper outline](./docs/PAPER_OUTLINE.md)
 
 ## Experiments
 
@@ -179,9 +179,10 @@ unique run directory; it does not modify standard-run outputs.
 - [`scripts/`](./scripts) contains CPU data preparation and Slurm job scripts;
   [`tests/test_core.py`](./tests/test_core.py) contains CPU unit and integration
   tests.
-- [`PROJECT.md`](./PROJECT.md) describes the research direction;
-  [`PAPER_OUTLINE.md`](./PAPER_OUTLINE.md) provides a manuscript scaffold, and
-  [`references.bib`](./references.bib) collects starting citations.
+- [`docs/PROJECT.md`](./docs/PROJECT.md) describes the research direction;
+  [`docs/PAPER_OUTLINE.md`](./docs/PAPER_OUTLINE.md) provides a manuscript
+  scaffold, and [`docs/references.bib`](./docs/references.bib) collects
+  starting citations.
 - [`pyproject.toml`](./pyproject.toml) defines dependencies and
   [`uv.lock`](./uv.lock) locks their resolved versions.
 
@@ -468,7 +469,8 @@ validation hospital 4, test hospital 2). It evaluated 512 held-out patches per
 split with the baseline and cross-hospital classifiers. The saved metrics show
 that dose effects vary by model, held-out hospital, and donor condition; this
 single-fold sample is exploratory, not evidence of broad hospital
-generalization. See the [paper outline](./PAPER_OUTLINE.md#exploratory-context-dose-response-pilot)
+generalization. See the
+[paper outline](./docs/PAPER_OUTLINE.md#exploratory-context-dose-response-pilot)
 for the pilot summary and its limitations.
 
 For a bounded GPU run through Slurm (one GPU, 512 patches per held-out
