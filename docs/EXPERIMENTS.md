@@ -278,6 +278,43 @@ seed on one alternate fold and has not been independently reproduced.
 
 ### Analysis and inference results
 
+- **Fold-aware validation comparison, official seed 42 and alternate-fold
+  seed 43** — run `fold-comparison-validation-only-seed42-20261204-cpu`;
+  local CPU analysis (no Slurm job), comparing the completed official run
+  (validation hospital 1) with the completed alternate-fold run (validation
+  hospital 4). Common conditions: baseline, cross-hospital, cross-hospital
+  frozen, hospital-projected, and random-projected. Uses validation
+  predictions only, with 200 paired slide-bootstrap replicates per fold and
+  bootstrap seed 42. No model training or inference; test predictions are not
+  loaded.
+  - **Output:** `/home/gpasion0/nobackup/archive/context-swap/runs/fold-comparison-validation-only-seed42-20261204-cpu/`.
+  - **Status:** completed locally on CPU; no model training or inference.
+    Outputs include 30 fold/condition/metric rows, 24 paired baseline-relative
+    contrasts, direction summaries, HTML report, and metadata. All 200 paired
+    slide-bootstrap replicates were valid for every contrast. Test prediction
+    artifacts were not loaded.
+  - **Result:** AUROC and AUPRC were lower for all four shared cross-hospital
+    conditions than baseline on both validation hospitals. For the fine-tuned
+    cross-hospital model, the AUROC difference was −0.0003 on hospital 1
+    (95% slide-bootstrap interval [−0.0079, +0.0086]) and −0.7069 on hospital
+    4 ([-0.8204, -0.1539]). Its Brier difference changed direction: −0.0034
+    on hospital 1 ([-0.0174, +0.0191]) and +0.3090 on hospital 4
+    ([-0.0026, +0.4896]). Results remain separate by fold; training hospitals
+    and seeds differ, so this is descriptive consistency evidence, not an
+    estimate of hospital-population generalization.
+- **Fold-aware validation comparison, final code verification** — run
+  `fold-comparison-validation-only-seed42-20261204-cpu-final`; reruns the same
+  completed official seed-42 and alternate-fold seed-43 validation artifacts
+  with the final shared-condition filtering and undefined-metric handling.
+  Uses 200 paired slide-bootstrap replicates per fold, bootstrap seed 42;
+  no training, inference, or test-prediction loading.
+  - **Output:** `/home/gpasion0/nobackup/archive/context-swap/runs/fold-comparison-validation-only-seed42-20261204-cpu-final/`.
+  - **Status:** completed locally on CPU. The final output contains five
+    shared conditions, 30 validation metric rows, 24 paired contrasts, and
+    direction summaries. All 200 slide-bootstrap replicates were valid for
+    every contrast. Metadata lists the fold-specific conditions excluded from
+    the cross-fold comparison; test prediction artifacts were not loaded.
+    The final estimates match the initial report.
 - **Projection-strength frontier (submitted local CPU; no Slurm job ID)** —
   run `projection-frontier-official-seed42-20261203-cpu`; SimCLR and
   cross-hospital checkpoints from the official WILDS seed-42 run. Strengths

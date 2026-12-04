@@ -29,6 +29,7 @@ context-swap-dose-response = "context_swap.dose_response:main"
 context-swap-selective-prediction = "context_swap.selective_prediction:main"
 context-swap-seam-sensitivity = "context_swap.seam_sensitivity:main"
 context-swap-projection-frontier = "context_swap.projection_frontier:main"
+context-swap-fold-comparison = "context_swap.fold_comparison:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
