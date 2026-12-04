@@ -147,6 +147,9 @@ across training seeds or a population of hospitals.
     the fine-tuned condition only; frozen/projection controls are not part of
     this recovery. Context-sensitivity evaluation uses 512 samples and 5
     contexts per sample.
+  - **Code snapshot:** `21090d2a882c522c24daf74a894d3a6060b49350` contains the
+    tracked training code and submission script present when this job was
+    submitted.
   - **Split provenance:** official Camelyon17-WILDS train/validation/test
     splits; training hospitals 0/3/4, validation hospital 1, test hospital 2.
     The `id_val` split is unused. This standard run uses the official WILDS
