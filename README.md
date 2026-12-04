@@ -21,6 +21,7 @@ diagnostic tool**.
 - [Run locally](#run)
 - [Slurm training](#slurm-training)
 - [Cross-hospital generalization folds](#cross-hospital-generalization-folds)
+- [Fold-aware validation comparison](#fold-aware-validation-comparison)
 - [Hospital-direction projection-strength frontier](#hospital-direction-projection-strength-frontier)
 - [Context-swap seam sensitivity](#context-swap-seam-sensitivity)
 - [Tests and checks](#tests-and-checks)
@@ -357,6 +358,31 @@ before scaling to more folds or seeds. The Slurm script runs
 `python -m context_swap.generalization` directly and records fold membership
 in `fold_metadata.json`. Fold analyses must not be combined as repeated-seed
 runs unless they share the same held-out hospitals and configuration.
+
+### Fold-aware validation comparison
+
+The fold-aware comparison reports common experiment conditions separately
+for runs with distinct validation hospitals. It computes AUROC, AUPRC, and
+Brier score from validation prediction artifacts only, plus paired
+slide-bootstrap intervals for each within-fold difference from the baseline.
+It reports whether those baseline-relative directions agree across folds, but
+does not pool fold metrics or intervals. Fold training hospitals and seeds may
+differ, so this is a descriptive robustness comparison, not a cross-hospital
+population estimate. Test prediction artifacts are not read.
+
+```bash
+context-swap-fold-comparison \
+  --run-dirs /path/to/official-run /path/to/alternate-fold-run \
+  --output-dir /path/to/new-fold-comparison \
+  --bootstrap-replicates 200 \
+  --seed 42
+```
+
+The runs must be complete Camelyon17-WILDS results, share the baseline and at
+least one other experiment condition, and have distinct validation hospitals.
+The output directory must be new. Outputs include per-fold validation metrics,
+paired baseline-relative differences, direction consistency, an HTML report,
+and metadata declaring that test predictions were not loaded.
 
 To compare H&E-specific stain-concentration jitter with the pilot's existing
 per-channel optical-density jitter, submit the follow-up with the pilot's
