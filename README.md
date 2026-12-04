@@ -21,6 +21,7 @@ diagnostic tool**.
 - [Run locally](#run)
 - [Slurm training](#slurm-training)
 - [Cross-hospital generalization folds](#cross-hospital-generalization-folds)
+- [Context-swap seam sensitivity](#context-swap-seam-sensitivity)
 - [Tests and checks](#tests-and-checks)
 - [Implementation notes](#implementation-notes)
 - [Completed experiment record](./docs/EXPERIMENTS.md)
@@ -163,6 +164,9 @@ unique run directory; it does not modify standard-run outputs.
   pretraining, classifier training, evaluation, and prediction export.
 - [`src/context_swap/generalization.py`](./src/context_swap/generalization.py)
   implements hospital-held-out folds and the cross-hospital robustness controls.
+- [`src/context_swap/seam_sensitivity.py`](./src/context_swap/seam_sensitivity.py)
+  compares hard and feathered context swaps on paired validation inputs without
+  retraining.
 - [`src/context_swap/hed_augmentation.py`](./src/context_swap/hed_augmentation.py)
   adds a training-only H&E concentration-jitter arm to a completed pilot.
 - [`models.py`](./src/context_swap/models.py),
@@ -417,6 +421,40 @@ the matched and same-donor-hospital random descriptor distances, plus
 source/donor-hospital pair counts. These donor diagnostics are descriptive
 training-pool audits, not inferential tests or evidence of semantic histology
 matching.
+
+## Context-swap seam sensitivity
+
+This inference-only analysis compares the same validation source patches and
+training-only donor patches under the original image, a hard context swap, and
+4- or 8-pixel feathered boundaries. The labeled 32 x 32 center is copied
+unchanged in every swapped view. Donors are selected once per source and
+training donor hospital, then reused for both frozen SimCLR and frozen
+cross-hospital checkpoints and all seam conditions. Donor labels are not used;
+the test split is not evaluated.
+
+Run it on a completed run containing `simclr-frozen` and
+`cross-hospital-frozen` checkpoints:
+
+```bash
+.venv/bin/python -m context_swap.seam_sensitivity \
+  --data-dir /path/to/camelyon17-data \
+  --run-dir /path/to/completed-run \
+  --output-dir /path/to/new-seam-sensitivity \
+  --sample-count 512 \
+  --bootstrap-replicates 500 \
+  --device cpu \
+  --seed 42
+```
+
+The default 512 validation centers are sampled deterministically; use
+`--sample-count 0` for the full validation split. The same slide-cluster
+bootstrap resamples are paired across models and conditions. Outputs are
+`predictions.csv`, `seam_metrics.csv`, `seam_paired_changes.csv`,
+`seam_sensitivity.svg`, and `run_metadata.json`. Intervals quantify
+within-validation-slide sampling uncertainty only, conditional on the selected
+source patches and donors; they do not capture training-seed or
+hospital-population uncertainty. A change under feathering flags seam
+sensitivity but does not prove that the hard swap is the only artifact.
 
 ## Hospital-conditioned context dose-response
 

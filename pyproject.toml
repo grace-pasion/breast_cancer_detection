@@ -27,6 +27,7 @@ context-swap = "context_swap.cli:main"
 context-swap-summarize = "context_swap.summarize:main"
 context-swap-dose-response = "context_swap.dose_response:main"
 context-swap-selective-prediction = "context_swap.selective_prediction:main"
+context-swap-seam-sensitivity = "context_swap.seam_sensitivity:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

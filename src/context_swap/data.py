@@ -68,6 +68,49 @@ def swap_context(center_image: torch.Tensor, donor_image: torch.Tensor) -> torch
     return swapped
 
 
+def swap_context_feathered(
+    source_image: torch.Tensor,
+    donor_image: torch.Tensor,
+    feather_width: int,
+) -> torch.Tensor:
+    """Blend donor context into source context near the preserved center boundary."""
+    _validate_context_images(source_image, donor_image)
+    if not source_image.is_floating_point() or not donor_image.is_floating_point():
+        raise ValueError("Feathered context swaps require floating-point images.")
+    if source_image.device != donor_image.device or source_image.dtype != donor_image.dtype:
+        raise ValueError("Source and donor images must have matching devices and dtypes.")
+    if isinstance(feather_width, bool) or not isinstance(feather_width, int):
+        raise TypeError("Feather width must be an integer number of pixels.")
+    if not 1 <= feather_width <= (source_image.shape[1] - CENTER_SIZE) // 2:
+        raise ValueError(
+            "Feather width must be positive and no larger than the outer context width."
+        )
+
+    height, width = source_image.shape[1:]
+    start = (height - CENTER_SIZE) // 2
+    end = start + CENTER_SIZE
+    rows = torch.arange(height, device=source_image.device)
+    columns = torch.arange(width, device=source_image.device)
+    row_distance = torch.where(
+        rows < start,
+        start - rows,
+        torch.where(rows >= end, rows - end + 1, 0),
+    )
+    column_distance = torch.where(
+        columns < start,
+        start - columns,
+        torch.where(columns >= end, columns - end + 1, 0),
+    )
+    distance = torch.maximum(row_distance[:, None], column_distance[None, :])
+    blend = (distance.to(source_image.dtype) / (feather_width + 1)).clamp_(0, 1)
+    blend = blend.square() * (3 - 2 * blend)
+    blend[distance == 0] = 0
+
+    result = source_image + blend.unsqueeze(0) * (donor_image - source_image)
+    result[:, start:end, start:end] = source_image[:, start:end, start:end]
+    return result
+
+
 def _validate_context_images(center_image: torch.Tensor, donor_image: torch.Tensor) -> None:
     if center_image.shape != donor_image.shape:
         raise ValueError(

@@ -193,6 +193,13 @@ across training seeds or a population of hospitals.
 - No completed `vit-baseline`, GroupDRO, CORAL, multi-mosaic, or multi-seed
   study artifacts were found. These remain unrun/proposed, not negative
   results.
+- **Context-swap seam sensitivity (implemented, not run)** — inference-only
+  analysis comparing original, hard-swapped, and 4-/8-pixel feathered
+  validation views for paired SimCLR-frozen and cross-hospital-frozen
+  checkpoints. It reuses each source/donor pair across all conditions, keeps
+  the labeled center exact, samples donors from training hospitals only, and
+  uses paired slide-cluster bootstrap intervals. No job was submitted and no
+  output artifacts or results exist yet; this is not a completed experiment.
 
 ## Results
 

@@ -320,13 +320,10 @@ for final evaluation.
 
 ## Work plan
 
-The current 30-hour plan is in [TODO.txt](./TODO.txt). It assumes one training
-seed and prioritizes analysis of completed runs over additional model training.
-Slide-cluster intervals quantify within-run sampling uncertainty only; they do
-not capture seed variability or support generalization to a population of
-hospitals. Keep the official test hospital out of method selection, and report
-unavailable or incomplete conditions as limitations rather than filling them
-with unverified results.
+The remaining seam-sensitivity analysis is tracked in [TODO.txt](./TODO.txt).
+It uses completed checkpoints without additional model training, keeps the
+official test hospital out of method selection, and reports slide-cluster
+intervals as within-run sampling uncertainty only.
 
 ## Novelty and scope
 
