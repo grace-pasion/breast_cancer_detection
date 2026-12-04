@@ -124,11 +124,47 @@ across training seeds or a population of hospitals.
   of six training patches and six swaps.
   - **Analysis:** confirmed centers were preserved; square seams were visible.
     Not expert pathology review.
-- **I-JEPA, seed 42** — job 15904014 was running at 22:25 on Dec 1, at
-  pretraining epoch 37/50. No classifier, ViT control, or evaluation results
-  were present then.
-  - **Analysis:** pretraining loss logged; downstream evaluation and analysis
-    still pending.
+- **I-JEPA pretraining, seed 42** — official WILDS split; job 15904014 timed
+  out at pretraining epoch 40/50 and saved no checkpoint. A second run,
+  job 15941007, completed all 50 pretraining epochs and saved
+  `/home/gpasion0/nobackup/archive/context-swap/runs/ijepa-standard-20261201-seed42-long/ijepa/ijepa.pt`,
+  then was preempted during classifier epoch 15/20. No classifier checkpoint
+  or evaluation metrics were produced by that job.
+- **I-JEPA classifier recovery, seed 42** — job 16044038 submitted on `cs2`
+  (one H100, 8 CPUs, 64 GiB, regular `cs` QOS, 24-hour limit). This is a
+  downstream recovery, not a continuation of the partially trained classifier:
+  it loads the I-JEPA encoder checkpoint from run
+  `ijepa-standard-20261201-seed42-long` (pretraining job 15941007), skips
+  pretraining, and initializes/trains the fine-tuned tumor classifier anew.
+  Job 15941007 completed all 50 pretraining epochs and saved
+  `/home/gpasion0/nobackup/archive/context-swap/runs/ijepa-standard-20261201-seed42-long/ijepa/ijepa.pt`,
+  then was preempted during classifier epoch 15/20; it produced no final
+  classifier checkpoint or evaluation metrics.
+  - **Submitted configuration:** run
+    `ijepa-standard-resumed-seed42-20261203`, variant `ijepa`, seed 42,
+    `--device cuda`, `--no-download`; official defaults of 20 classifier epochs,
+    batch size 128, learning rate 3e-4, and 4 data-loader workers. It evaluates
+    the fine-tuned condition only; frozen/projection controls are not part of
+    this recovery. Context-sensitivity evaluation uses 512 samples and 5
+    contexts per sample.
+  - **Split provenance:** official Camelyon17-WILDS train/validation/test
+    splits; training hospitals 0/3/4, validation hospital 1, test hospital 2.
+    The `id_val` split is unused. This standard run uses the official WILDS
+    split rather than a separately generated `fold_metadata.json`.
+  - **Output directory:**
+    `/home/gpasion0/nobackup/archive/context-swap/runs/ijepa-standard-resumed-seed42-20261203/ijepa/`.
+    Expected artifacts are `ijepa-classifier.pt`,
+    `ijepa-validation-predictions.npz`, `ijepa-test-predictions.npz`, and
+    `results.json`. Prediction export records `sample_ids`, `hospital_ids`,
+    `slide_ids`, `labels`, and `probabilities`; code checks prediction,
+    sample-ID, and slide-ID counts agree and uses ordered inference. These are
+    implementation-level guarantees, not yet an audit of this run's saved
+    arrays.
+  - **Status at audit:** running; no output directory, prediction arrays, or
+    `results.json` existed when checked. Therefore saved metrics, checkpoint
+    digest, and sample-by-sample prediction alignment remain pending and no
+    result is reported. Update this entry after job completion with its final
+    state, checkpoint fingerprint, saved metrics, and artifact-alignment check.
 - **Completed Slurm jobs:** baseline 15644898; SimCLR 15673044; same-hospital
   15673045; cross-hospital 15673046; hospital-diverse 15673047;
   morphology-matched 15748683; main analyses 15748202, 15748496, 15748684,

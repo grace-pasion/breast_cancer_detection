@@ -687,6 +687,72 @@ def test_resume_hospital_addition_uses_saved_encoder_and_writes_results(
     assert (config.output_dir / "simclr-hospital-added-classifier.pt").is_file()
 
 
+def test_resume_ijepa_classifier_skips_pretraining_and_writes_metrics(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    splits = CamelyonSplits(
+        train=HospitalImageDataset(
+            FakeWildsSubset([0, 0, 3, 3, 4, 4], [0, 1, 0, 1, 0, 1])
+        ),
+        validation=HospitalImageDataset(FakeWildsSubset([1, 1], [0, 1])),
+        test=HospitalImageDataset(FakeWildsSubset([2, 2], [0, 1])),
+    )
+    config = ExperimentConfig(
+        output_dir=tmp_path / "resumed",
+        variants=("ijepa",),
+        classifier_epochs=1,
+        batch_size=6,
+        num_workers=0,
+        sensitivity_samples=1,
+        sensitivity_contexts=1,
+        device="cpu",
+    )
+    architecture = {"architecture": "ViT-Base/16", "patch_size": 16}
+    checkpoint_path = tmp_path / "ijepa.pt"
+    pretrained_model = IJEPAModel(
+        embed_dim=48,
+        depth=1,
+        heads=3,
+        predictor_embed_dim=24,
+        predictor_depth=1,
+    )
+    torch.save(
+        {
+            "variant": "ijepa",
+            "seed": config.seed,
+            "configuration": architecture,
+            "state_dict": pretrained_model.state_dict(),
+        },
+        checkpoint_path,
+    )
+    monkeypatch.setattr(
+        "context_swap.train.IJEPAModel",
+        lambda: IJEPAModel(
+            embed_dim=48,
+            depth=1,
+            heads=3,
+            predictor_embed_dim=24,
+            predictor_depth=1,
+        ),
+    )
+    monkeypatch.setattr(
+        context_train,
+        "_pretrain_ijepa",
+        lambda *_args, **_kwargs: pytest.fail("I-JEPA pretraining must not run during recovery."),
+    )
+
+    results = context_train.resume_ijepa_classifier(splits, config, checkpoint_path)
+
+    experiment = results["experiments"]["ijepa"]
+    assert experiment["training_diagnostics"]["downstream_resumed_from_checkpoint"] is True
+    assert experiment["training_diagnostics"]["ijepa_architecture"] == architecture
+    assert experiment["validation"]["predictions_file"] == "ijepa-validation-predictions.npz"
+    assert experiment["test"]["predictions_file"] == "ijepa-test-predictions.npz"
+    assert (config.output_dir / "ijepa-classifier.pt").is_file()
+    assert (config.output_dir / "results.json").is_file()
+
+
 def test_resume_simclr_projections_reuses_checkpoint_and_completed_outputs(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

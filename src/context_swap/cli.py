@@ -7,6 +7,7 @@ from context_swap.config import VARIANTS, ExperimentConfig
 from context_swap.data import load_camelyon17
 from context_swap.train import (
     resume_hospital_addition,
+    resume_ijepa_classifier,
     resume_simclr_projections,
     run_experiment,
 )
@@ -64,6 +65,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="Train a hospital-component-boosted classifier from a saved SimCLR-family checkpoint.",
     )
+    parser.add_argument(
+        "--resume-ijepa-checkpoint",
+        type=Path,
+        help="Skip I-JEPA pretraining and train/evaluate its fine-tuned classifier from a saved checkpoint.",
+    )
     return parser
 
 
@@ -96,6 +102,7 @@ def main() -> None:
             args.resume_simclr_checkpoint is not None
             or args.prior_training_log is not None
             or args.resume_hospital_addition_checkpoint is not None
+            or args.resume_ijepa_checkpoint is not None
         ):
             parser.error("Checkpoint recovery cannot be combined with --prepare-data-only.")
         for split_name, split in (
@@ -112,9 +119,14 @@ def main() -> None:
         return
     if (args.resume_simclr_checkpoint is None) != (args.prior_training_log is None):
         parser.error("--resume-simclr-checkpoint and --prior-training-log must be used together.")
+    recovery_checkpoints = (
+        args.resume_simclr_checkpoint,
+        args.resume_hospital_addition_checkpoint,
+        args.resume_ijepa_checkpoint,
+    )
+    if sum(checkpoint is not None for checkpoint in recovery_checkpoints) > 1:
+        parser.error("Select only one checkpoint recovery option.")
     if args.resume_simclr_checkpoint is not None and args.prior_training_log is not None:
-        if args.resume_hospital_addition_checkpoint is not None:
-            parser.error("SimCLR projection recovery and hospital addition cannot be combined.")
         results = resume_simclr_projections(
             splits,
             config,
@@ -125,14 +137,27 @@ def main() -> None:
         print(f"Completed variants: {', '.join(results['experiments'])}")
         return
     if args.resume_hospital_addition_checkpoint is not None:
-        if args.resume_simclr_checkpoint is not None or args.prior_training_log is not None:
-            parser.error("Hospital addition cannot be combined with SimCLR projection recovery.")
+        if args.prior_training_log is not None:
+            parser.error("Hospital addition cannot be combined with --prior-training-log.")
         if len(config.variants) != 1:
             parser.error("Hospital addition recovery requires exactly one --variants entry.")
         results = resume_hospital_addition(
             splits,
             config,
             args.resume_hospital_addition_checkpoint,
+        )
+        print(f"\nSaved metrics to {config.output_dir / 'results.json'}")
+        print(f"Completed variants: {', '.join(results['experiments'])}")
+        return
+    if args.resume_ijepa_checkpoint is not None:
+        if config.variants != ("ijepa",):
+            parser.error("I-JEPA classifier recovery requires exactly --variants ijepa.")
+        if args.prior_training_log is not None:
+            parser.error("I-JEPA recovery cannot be combined with --prior-training-log.")
+        results = resume_ijepa_classifier(
+            splits,
+            config,
+            args.resume_ijepa_checkpoint,
         )
         print(f"\nSaved metrics to {config.output_dir / 'results.json'}")
         print(f"Completed variants: {', '.join(results['experiments'])}")

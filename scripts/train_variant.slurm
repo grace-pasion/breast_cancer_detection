@@ -14,9 +14,10 @@ set -euo pipefail
 PROJECT_ROOT="/home/gpasion0/breast-cancer"
 EXPERIMENT_ROOT="/home/gpasion0/nobackup/archive/context-swap"
 DATA_ROOT="${EXPERIMENT_ROOT}/data"
-RUN_NAME="${1:?Usage: sbatch train_variant.slurm RUN_NAME VARIANT}"
-VARIANT="${2:?Usage: sbatch train_variant.slurm RUN_NAME VARIANT}"
+RUN_NAME="${1:?Usage: sbatch train_variant.slurm RUN_NAME VARIANT [SEED] [IJEPA_CHECKPOINT]}"
+VARIANT="${2:?Usage: sbatch train_variant.slurm RUN_NAME VARIANT [SEED] [IJEPA_CHECKPOINT]}"
 SEED="${3:-42}"
+RESUME_IJEPA_CHECKPOINT="${4:-}"
 
 if [[ ! "${RUN_NAME}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
     echo "Invalid run name: ${RUN_NAME}" >&2
@@ -33,6 +34,14 @@ case "${VARIANT}" in
         exit 2
         ;;
 esac
+if [[ -n "${RESUME_IJEPA_CHECKPOINT}" && "${VARIANT}" != "ijepa" ]]; then
+    echo "An I-JEPA checkpoint can only be resumed for the ijepa variant." >&2
+    exit 2
+fi
+if [[ -n "${RESUME_IJEPA_CHECKPOINT}" && ! -f "${RESUME_IJEPA_CHECKPOINT}" ]]; then
+    echo "I-JEPA checkpoint does not exist: ${RESUME_IJEPA_CHECKPOINT}" >&2
+    exit 1
+fi
 if [[ -z "${SLURM_JOB_ID:-}" ]]; then
     echo "Run this script with sbatch; it requires an allocated GPU." >&2
     exit 2
@@ -112,13 +121,18 @@ if not torch.isfinite(loss).item():
 print(f"CUDA training-step preflight ({variant}): {torch.cuda.get_device_name(0)}, loss={loss.item():.4f}")
 PY
 
+RESUME_ARGS=()
+if [[ -n "${RESUME_IJEPA_CHECKPOINT}" ]]; then
+    RESUME_ARGS+=(--resume-ijepa-checkpoint "${RESUME_IJEPA_CHECKPOINT}")
+fi
 python -m context_swap \
     --data-dir "${DATA_ROOT}" \
     --output-dir "${OUTPUT_DIR}" \
     --variants "${VARIANT}" \
     --device cuda \
     --seed "${SEED}" \
-    --no-download
+    --no-download \
+    "${RESUME_ARGS[@]}"
 
 if [[ "${VARIANT}" == "morphology-matched" ]]; then
     python -m context_swap.aggregate --run-dir "${RUN_DIR}"

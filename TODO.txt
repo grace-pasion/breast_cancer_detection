@@ -1,3 +1,64 @@
-TODO for CS674 Final Project
-1. Add sources for the final paper (what has previous been done, cite SimCLR, etc) - 4 hours of this 
-2. Add manually reviewing the dataset - 4 hours 
+CS674 Final Project — 30-hour work plan
+
+Scope: use the completed single-seed runs and existing checkpoints/predictions.
+Do not schedule multi-seed training. Any intervals resampling slides describe
+within-run sampling uncertainty, not seed-to-seed or hospital-population
+uncertainty. Keep the official test hospital for final descriptive reporting;
+make analysis and method decisions from validation results.
+
+1. 2 hours — Freeze scope and inventory artifacts
+   - Record the exact run names, seeds, configurations, completed conditions,
+     checkpoints, prediction files, and missing outputs.
+   - Select the primary interaction and the existing dose-response pilot as the
+     two main result threads. Do not start expensive training to fill gaps.
+   - Output: a short run-status table and a list of claims the available runs
+     can and cannot support.
+
+2. 4 hours — Focused literature and novelty check
+   - Read the closest work on Camelyon17/WILDS hospital shift, pathology
+     context or stain augmentation, and representation-level domain
+     suppression.
+   - Compare datasets, interventions, and evaluation protocols; add citations
+     to references.bib and note where this project differs.
+   - Output: a concise related-work section and a qualified contribution
+     statement. Do not claim a method is unprecedented without evidence.
+
+3. 5 hours — Structured visual/data-quality audit
+   - Sample approximately 36 source/swap pairs, balanced across available
+     source hospitals, labels, and donor hospitals. Record the sampling seed.
+   - Use a simple rubric: center unchanged, seam visibility, tissue mismatch,
+     obvious image artifact, and whether the pair is interpretable.
+   - Save a small contact sheet and an audit table with counts and examples.
+     This is a visual quality check, not expert pathology adjudication.
+
+4. 8 hours — Add uncertainty to the existing dose-response analysis
+   - Use the saved, sample-aligned predictions; do not retrain models.
+   - Add paired slide-cluster bootstrap intervals for validation metrics and
+     changes from the 0% dose, resampling whole slides and keeping the same
+     sampled slides paired across doses and donor conditions.
+   - Report valid replicate counts; label the analysis exploratory and do not
+     interpret slide intervals as seed or hospital-population uncertainty.
+   - Output: a revised dose-response figure and a compact CSV of estimates,
+     intervals, and valid counts. Keep test results descriptive.
+
+5. 6 hours — Analyze the primary comparison and reconcile results
+   - Verify the preregistered validation AUROC interaction from completed
+     predictions; report the point estimate and available slide-bootstrap
+     interval and valid-replicate count.
+   - Check AUROC alongside AUPRC, Brier score, calibration, and the random-
+     direction control. Explain disagreements rather than selecting only
+     favorable metrics.
+   - Output: a results table with actual values, completed conditions, and
+     missing conditions clearly marked.
+
+6. 5 hours — Write up and make the work reproducible
+   - Fill the paper outline from completed artifacts only; distinguish primary
+     results, exploratory analyses, and planned work.
+   - Add the audit and dose-response figures, exact run/configuration details,
+     limitations, and commands needed to reproduce the analyses.
+   - Output: a coherent draft and an updated README/PROJECT/TODO that match
+     what was actually completed.
+
+Total: 30 hours. If a required artifact is missing or the analysis cannot be
+validated, document the blocker and limitation rather than launching costly
+training or presenting an unverified result.

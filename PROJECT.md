@@ -318,25 +318,15 @@ evidence on the specified held-out hospitals, not as proof of generalization to
 hospitals broadly. Use validation for decisions and reserve the test hospital
 for final evaluation.
 
-## Work plan for the five-hour goal
+## Work plan
 
-The current [time log](./time_log.csv) records three hours. To reach five
-logged hours, budget **two additional hours**:
-
-1. **1 hour — focused prior-work check:** the bibliography above is a starting
-   list, not a novelty search. Find and read the closest pathology/
-   histopathology work on hospital generalization, stain/context augmentation,
-   representation-direction removal, and combinations of spatial and
-   feature-level invariance. Record the closest methods and refine the novelty
-   claim only where the evidence supports it.
-2. **1 hour — result interpretation:** after submitted runs finish, analyze
-   their completed artifacts, verify the primary interaction and secondary
-   metrics, and fill the paper scaffold with actual results and deviations.
-   Do not modify code or configurations that pending jobs may consume.
-
-This two-hour plan is for research work, not a promise that full model training
-will finish within the five-hour total. Full-scale training and subsequent
-analysis should be logged separately if required.
+The current 30-hour plan is in [TODO.txt](./TODO.txt). It assumes one training
+seed and prioritizes analysis of completed runs over additional model training.
+Slide-cluster intervals quantify within-run sampling uncertainty only; they do
+not capture seed variability or support generalization to a population of
+hospitals. Keep the official test hospital out of method selection, and report
+unavailable or incomplete conditions as limitations rather than filling them
+with unverified results.
 
 ## Novelty and scope
 

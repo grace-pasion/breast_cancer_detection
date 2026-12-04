@@ -23,6 +23,7 @@ diagnostic tool**.
 - [Cross-hospital generalization folds](#cross-hospital-generalization-folds)
 - [Tests and checks](#tests-and-checks)
 - [Implementation notes](#implementation-notes)
+- [Completed experiment record](./EXPERIMENTS.md)
 - [Study proposal](./PROJECT.md)
 - [Paper outline](./PAPER_OUTLINE.md)
 
@@ -239,6 +240,26 @@ without training models:
 ```bash
 context-swap --data-dir data --prepare-data-only
 ```
+
+To finish the fine-tuned I-JEPA classifier from a completed pretraining
+checkpoint without repeating self-supervised pretraining, provide the checkpoint
+and a new output directory:
+
+```bash
+context-swap \
+  --data-dir /home/gpasion0/nobackup/archive/context-swap/data \
+  --output-dir /home/gpasion0/nobackup/archive/context-swap/runs/ijepa-resumed/ijepa \
+  --variants ijepa \
+  --seed 42 \
+  --device cuda \
+  --no-download \
+  --resume-ijepa-checkpoint /path/to/ijepa.pt
+```
+
+This recovery path retrains the standard fine-tuned classifier and writes its
+validation/test predictions and metrics; it does not resume a partially trained
+classifier or run the additional frozen projection controls. Use a fresh output
+directory so existing artifacts are not overwritten.
 
 Or select experiments and adjust compute settings:
 

@@ -740,6 +740,72 @@ def resume_simclr_projections(
     return results
 
 
+def resume_ijepa_classifier(
+    splits: CamelyonSplits,
+    config: ExperimentConfig,
+    checkpoint_path: Path,
+) -> dict[str, Any]:
+    """Train and evaluate the fine-tuned classifier from saved I-JEPA pretraining."""
+    if config.variants != ("ijepa",):
+        raise ValueError("I-JEPA classifier recovery requires variants=('ijepa',).")
+    if config.output_dir.exists():
+        raise FileExistsError(
+            f"Refusing to overwrite existing output directory: {config.output_dir}"
+        )
+    if not checkpoint_path.is_file():
+        raise FileNotFoundError(f"Missing I-JEPA checkpoint: {checkpoint_path}")
+
+    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+    if checkpoint.get("variant") != "ijepa" or checkpoint.get("seed") != config.seed:
+        raise ValueError("The saved I-JEPA checkpoint does not match the requested variant and seed.")
+    architecture = checkpoint.get("configuration")
+    if not isinstance(architecture, dict):
+        raise TypeError("The saved I-JEPA checkpoint has no architecture configuration.")
+
+    device = _resolve_device(config.device)
+    ijepa_model = IJEPAModel()
+    ijepa_model.load_state_dict(checkpoint["state_dict"], strict=True)
+    pretrained_encoder = ijepa_model.context_encoder.to(device)
+    del checkpoint, ijepa_model
+
+    training_diagnostics = {
+        "pretraining_method": "I-JEPA; loaded from completed pretraining checkpoint",
+        "ijepa_architecture": architecture,
+        "pretraining_checkpoint": str(checkpoint_path),
+        "downstream_resumed_from_checkpoint": True,
+    }
+    experiments = _run_projection_modes(
+        "ijepa",
+        splits,
+        config,
+        device,
+        pretrained_encoder,
+        hospital_direction=None,
+        features=None,
+        sampled_hospitals=None,
+        probe_before=None,
+        training_diagnostics=training_diagnostics,
+        projection_modes=("finetune",),
+    )
+    results: dict[str, Any] = {
+        "dataset": "Camelyon17-WILDS",
+        "seed": config.seed,
+        "device": str(device),
+        "source_checkpoint": str(checkpoint_path),
+        "configuration": {
+            key: str(value) if isinstance(value, Path) else value
+            for key, value in vars(config).items()
+        },
+        "experiments": experiments,
+    }
+    config.output_dir.mkdir(parents=True, exist_ok=True)
+    results_path = config.output_dir / "results.json"
+    temporary_path = results_path.with_suffix(".json.tmp")
+    temporary_path.write_text(json.dumps(results, indent=2, sort_keys=True) + "\n")
+    temporary_path.replace(results_path)
+    return results
+
+
 def resume_hospital_addition(
     splits: CamelyonSplits,
     config: ExperimentConfig,
