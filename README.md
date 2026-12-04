@@ -382,7 +382,18 @@ The runs must be complete Camelyon17-WILDS results, share the baseline and at
 least one other experiment condition, and have distinct validation hospitals.
 The output directory must be new. Outputs include per-fold validation metrics,
 paired baseline-relative differences, direction consistency, an HTML report,
-and metadata declaring that test predictions were not loaded.
+and metadata declaring that test predictions were not loaded. When the four
+primary frozen-head conditions are available in a fold, the comparison also
+reports the preregistered AUROC interaction
+`(cross-hospital-hospital-projected - cross-hospital-frozen) -
+(simclr-hospital-projected - simclr-frozen)` in
+`primary_interactions.csv`. Its slide bootstrap is paired across all four
+conditions within each fold. Missing conditions are listed per fold rather
+than silently dropping the fold. `primary_interaction_consistency.csv` reports
+whether the interaction has the same nonzero direction across estimable folds;
+positive values mean projection has a more favorable AUROC effect after
+cross-hospital context swapping than after ordinary SimCLR. The fold estimates
+are never pooled.
 
 To compare H&E-specific stain-concentration jitter with the pilot's existing
 per-channel optical-density jitter, submit the follow-up with the pilot's

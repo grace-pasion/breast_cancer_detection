@@ -17,6 +17,16 @@ from context_swap.summarize import (
 )
 
 METRICS = ("auroc", "auprc", "brier_score")
+PRIMARY_INTERACTION_CONDITIONS = (
+    "simclr-frozen",
+    "simclr-hospital-projected",
+    "cross-hospital-frozen",
+    "cross-hospital-hospital-projected",
+)
+PRIMARY_INTERACTION_FORMULA = (
+    "(cross-hospital-hospital-projected - cross-hospital-frozen) - "
+    "(simclr-hospital-projected - simclr-frozen)"
+)
 
 
 def _read_fold(run_dir: Path) -> dict[str, Any]:
@@ -75,6 +85,125 @@ def _bootstrap_differences(
     return summaries
 
 
+def _primary_interaction_value(
+    predictions: dict[str, dict[str, np.ndarray]],
+    indices: np.ndarray | None = None,
+) -> float | None:
+    aurocs: dict[str, float] = {}
+    reference = predictions[PRIMARY_INTERACTION_CONDITIONS[0]]
+    labels = reference["labels"] if indices is None else reference["labels"][indices]
+    for experiment_name in PRIMARY_INTERACTION_CONDITIONS:
+        probabilities = predictions[experiment_name]["probabilities"]
+        if indices is not None:
+            probabilities = probabilities[indices]
+        auroc = binary_classification_metrics(labels, probabilities)["auroc"]
+        if auroc is None:
+            return None
+        aurocs[experiment_name] = float(auroc)
+    return (
+        aurocs["cross-hospital-hospital-projected"]
+        - aurocs["cross-hospital-frozen"]
+        - aurocs["simclr-hospital-projected"]
+        + aurocs["simclr-frozen"]
+    )
+
+
+def _bootstrap_primary_interaction(
+    predictions: dict[str, dict[str, np.ndarray]],
+    replicates: int,
+    rng: np.random.Generator,
+) -> list[float]:
+    reference = predictions[PRIMARY_INTERACTION_CONDITIONS[0]]
+    values = []
+    for _ in range(replicates):
+        indices = _resample_slide_clusters(reference, rng)
+        value = _primary_interaction_value(predictions, indices)
+        if value is not None:
+            values.append(value)
+    return values
+
+
+def _primary_interaction_rows(
+    folds: list[dict[str, Any]],
+    bootstrap_replicates: int,
+    seed: int,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    rows: list[dict[str, Any]] = []
+    rng = np.random.default_rng(seed)
+    for fold in folds:
+        predictions = fold["validation"]
+        missing_conditions = sorted(set(PRIMARY_INTERACTION_CONDITIONS) - set(predictions))
+        row: dict[str, Any] = {
+            "validation_hospital": fold["validation_hospital"],
+            "seed": fold["seed"],
+            "status": "missing_conditions" if missing_conditions else "complete",
+            "missing_conditions": ";".join(missing_conditions),
+            "formula": PRIMARY_INTERACTION_FORMULA,
+            "estimate": None,
+            "ci_lower": None,
+            "ci_upper": None,
+            "valid_replicates": 0,
+            "bootstrap_replicates": bootstrap_replicates,
+            "direction": "undefined",
+        }
+        if missing_conditions:
+            rows.append(row)
+            continue
+
+        estimate = _primary_interaction_value(predictions)
+        if estimate is None:
+            row["status"] = "undefined_auroc"
+            rows.append(row)
+            continue
+
+        row["estimate"] = estimate
+        row["direction"] = (
+            "positive" if estimate > 0 else "negative" if estimate < 0 else "zero"
+        )
+        bootstrap_values = _bootstrap_primary_interaction(
+            predictions,
+            bootstrap_replicates,
+            rng,
+        )
+        row["valid_replicates"] = len(bootstrap_values)
+        if bootstrap_values:
+            row["ci_lower"], row["ci_upper"] = (
+                float(value)
+                for value in np.quantile(bootstrap_values, [0.025, 0.975])
+            )
+        else:
+            row["status"] = "no_valid_bootstrap_replicates"
+        rows.append(row)
+
+    estimable_directions = [
+        row["direction"]
+        for row in rows
+        if row["estimate"] is not None
+    ]
+    same_nonzero_direction = None
+    if len(estimable_directions) >= 2:
+        same_nonzero_direction = (
+            estimable_directions[0] in {"positive", "negative"}
+            and len(set(estimable_directions)) == 1
+        )
+    consistency_rows = [
+        {
+            "estimable_folds": len(estimable_directions),
+            "positive_folds": estimable_directions.count("positive"),
+            "negative_folds": estimable_directions.count("negative"),
+            "zero_folds": estimable_directions.count("zero"),
+            "missing_condition_folds": sum(
+                row["status"] == "missing_conditions" for row in rows
+            ),
+            "undefined_auroc_folds": sum(
+                row["status"] == "undefined_auroc" for row in rows
+            ),
+            "same_nonzero_direction": same_nonzero_direction,
+        }
+    ]
+    return rows, consistency_rows
+
+
 def _write_csv(path: Path, fieldnames: list[str], rows: list[dict[str, Any]]) -> None:
     with path.open("w", newline="") as output:
         writer = csv.DictWriter(output, fieldnames=fieldnames)
@@ -87,6 +216,8 @@ def _write_report(
     metric_rows: list[dict[str, Any]],
     difference_rows: list[dict[str, Any]],
     direction_rows: list[dict[str, Any]],
+    interaction_rows: list[dict[str, Any]],
+    interaction_consistency_rows: list[dict[str, Any]],
 ) -> None:
     def table(headers: tuple[str, ...], rows: list[dict[str, Any]]) -> str:
         header_html = "".join(f"<th>{html.escape(header)}</th>" for header in headers)
@@ -131,6 +262,34 @@ def _write_report(
             ),
             direction_rows,
         ),
+        "<h2>Primary projection-by-context interaction by validation fold</h2>",
+        table(
+            (
+                "validation_hospital",
+                "seed",
+                "status",
+                "missing_conditions",
+                "estimate",
+                "ci_lower",
+                "ci_upper",
+                "valid_replicates",
+                "direction",
+            ),
+            interaction_rows,
+        ),
+        "<h3>Interaction direction consistency</h3>",
+        table(
+            (
+                "estimable_folds",
+                "positive_folds",
+                "negative_folds",
+                "zero_folds",
+                "missing_condition_folds",
+                "undefined_auroc_folds",
+                "same_nonzero_direction",
+            ),
+            interaction_consistency_rows,
+        ),
         (
             "<p>All metrics use validation predictions only. AUROC and AUPRC are "
             "higher-is-better; Brier score is lower-is-better. Each fold is reported "
@@ -138,7 +297,14 @@ def _write_report(
             "intervals resample validation slides within a fold and do not capture "
             "training-seed or hospital-population uncertainty. The folds use "
             "different training hospitals and may use different seeds, so direction "
-            "consistency is descriptive, not an inferential test.</p>"
+            "consistency is descriptive, not an inferential test. The primary "
+            "interaction is the difference between the hospital-projection AUROC "
+            "effects for cross-hospital context swapping and ordinary SimCLR. Its "
+            "slide-bootstrap interval is paired across all four conditions within "
+            "each fold. Positive values mean projection has a more favorable AUROC "
+            "effect after cross-hospital context swapping than after ordinary "
+            "SimCLR. Missing conditions are reported explicitly; no cross-fold "
+            "interaction estimate is pooled.</p>"
         ),
     ]
     path.write_text(
@@ -184,7 +350,10 @@ def compare_validation_folds(
     experiment_names = sorted(common_experiments)
     for fold in folds:
         validation: dict[str, dict[str, np.ndarray]] = {}
-        for experiment_name in experiment_names:
+        fold_conditions = set(experiment_names) | (
+            set(fold["experiments"]) & set(PRIMARY_INTERACTION_CONDITIONS)
+        )
+        for experiment_name in sorted(fold_conditions):
             prediction = _read_predictions(
                 fold["run_dir"],
                 fold["experiments"][experiment_name],
@@ -273,6 +442,12 @@ def compare_validation_folds(
                     }
                 )
 
+    interaction_rows, interaction_consistency_rows = _primary_interaction_rows(
+        folds,
+        bootstrap_replicates,
+        seed,
+    )
+
     direction_rows: list[dict[str, Any]] = []
     contrasts = sorted({row["comparison"] for row in difference_rows})
     for comparison in contrasts:
@@ -313,6 +488,8 @@ def compare_validation_folds(
     metrics_path = output_dir / "validation_metrics.csv"
     differences_path = output_dir / "paired_validation_differences.csv"
     directions_path = output_dir / "direction_consistency.csv"
+    interactions_path = output_dir / "primary_interactions.csv"
+    interaction_consistency_path = output_dir / "primary_interaction_consistency.csv"
     report_path = output_dir / "fold_comparison.html"
     metadata_path = output_dir / "run_metadata.json"
     _write_csv(
@@ -358,7 +535,44 @@ def compare_validation_folds(
         ],
         direction_rows,
     )
-    _write_report(report_path, metric_rows, difference_rows, direction_rows)
+    _write_csv(
+        interactions_path,
+        [
+            "validation_hospital",
+            "seed",
+            "status",
+            "missing_conditions",
+            "formula",
+            "estimate",
+            "ci_lower",
+            "ci_upper",
+            "valid_replicates",
+            "bootstrap_replicates",
+            "direction",
+        ],
+        interaction_rows,
+    )
+    _write_csv(
+        interaction_consistency_path,
+        [
+            "estimable_folds",
+            "positive_folds",
+            "negative_folds",
+            "zero_folds",
+            "missing_condition_folds",
+            "undefined_auroc_folds",
+            "same_nonzero_direction",
+        ],
+        interaction_consistency_rows,
+    )
+    _write_report(
+        report_path,
+        metric_rows,
+        difference_rows,
+        direction_rows,
+        interaction_rows,
+        interaction_consistency_rows,
+    )
     metadata_path.write_text(
         json.dumps(
             {
@@ -373,6 +587,23 @@ def compare_validation_folds(
                     for fold in folds
                 ],
                 "experiments": experiment_names,
+                "primary_interaction_conditions": list(PRIMARY_INTERACTION_CONDITIONS),
+                "primary_interaction_formula": PRIMARY_INTERACTION_FORMULA,
+                "primary_interaction_estimable_folds": [
+                    row["validation_hospital"]
+                    for row in interaction_rows
+                    if row["estimate"] is not None
+                ],
+                "primary_interaction_missing_conditions_by_fold": [
+                    {
+                        "validation_hospital": row["validation_hospital"],
+                        "conditions": row["missing_conditions"].split(";")
+                        if row["missing_conditions"]
+                        else [],
+                    }
+                    for row in interaction_rows
+                    if row["missing_conditions"]
+                ],
                 "excluded_experiments_by_fold": [
                     {
                         "validation_hospital": fold["validation_hospital"],
@@ -403,6 +634,8 @@ def compare_validation_folds(
         "validation_metrics": metrics_path,
         "paired_validation_differences": differences_path,
         "direction_consistency": directions_path,
+        "primary_interactions": interactions_path,
+        "primary_interaction_consistency": interaction_consistency_path,
         "report": report_path,
         "metadata": metadata_path,
     }

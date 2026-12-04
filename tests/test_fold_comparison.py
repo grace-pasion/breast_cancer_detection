@@ -15,6 +15,7 @@ def _write_run(
     hospital_id: int,
     seed: int,
     experiment_names: tuple[str, ...] = ("baseline", "cross-hospital"),
+    probabilities_by_experiment: dict[str, np.ndarray] | None = None,
 ) -> None:
     run_dir.mkdir()
     experiments = {}
@@ -27,7 +28,11 @@ def _write_run(
 
     for name in experiment_names:
         prediction_file = f"{name}-validation.npz"
-        probabilities = baseline if name == "baseline" else cross_hospital
+        probabilities = (
+            probabilities_by_experiment[name]
+            if probabilities_by_experiment is not None and name in probabilities_by_experiment
+            else baseline if name == "baseline" else cross_hospital
+        )
         np.savez_compressed(
             run_dir / prediction_file,
             sample_ids=sample_ids,
@@ -148,3 +153,130 @@ def test_compare_validation_folds_rejects_misaligned_shared_predictions(
             tmp_path / "misaligned-comparison",
             bootstrap_replicates=2,
         )
+
+
+def test_compare_validation_folds_reports_paired_primary_interaction_per_fold(
+    tmp_path: Path,
+) -> None:
+    conditions = (
+        "simclr-frozen",
+        "simclr-hospital-projected",
+        "cross-hospital-frozen",
+        "cross-hospital-hospital-projected",
+    )
+    experiment_names = ("baseline", *conditions)
+    labels = np.asarray([0, 0, 1, 1, 0, 1])
+    perfect = np.asarray([0.1, 0.2, 0.8, 0.9, 0.3, 0.7])
+    reverse = 1 - perfect
+    tied = np.full(len(labels), 0.5)
+    positive_interaction = {
+        "simclr-frozen": perfect,
+        "simclr-hospital-projected": reverse,
+        "cross-hospital-frozen": tied,
+        "cross-hospital-hospital-projected": perfect,
+    }
+    negative_interaction = {
+        "simclr-frozen": reverse,
+        "simclr-hospital-projected": perfect,
+        "cross-hospital-frozen": perfect,
+        "cross-hospital-hospital-projected": reverse,
+    }
+    _write_run(
+        tmp_path / "hospital-1",
+        hospital_id=1,
+        seed=42,
+        experiment_names=experiment_names,
+        probabilities_by_experiment=positive_interaction,
+    )
+    _write_run(
+        tmp_path / "hospital-4",
+        hospital_id=4,
+        seed=43,
+        experiment_names=experiment_names,
+        probabilities_by_experiment=negative_interaction,
+    )
+
+    outputs = compare_validation_folds(
+        [tmp_path / "hospital-1", tmp_path / "hospital-4"],
+        tmp_path / "interaction-comparison",
+        bootstrap_replicates=10,
+        seed=7,
+    )
+
+    interactions = list(csv.DictReader(outputs["primary_interactions"].open()))
+    assert [row["validation_hospital"] for row in interactions] == ["1", "4"]
+    assert [float(row["estimate"]) for row in interactions] == pytest.approx([1.5, -2.0])
+    assert {row["status"] for row in interactions} == {"complete"}
+    assert {row["valid_replicates"] for row in interactions} == {"10"}
+    assert all(row["missing_conditions"] == "" for row in interactions)
+
+    consistency = list(
+        csv.DictReader(outputs["primary_interaction_consistency"].open())
+    )
+    assert consistency == [
+        {
+            "estimable_folds": "2",
+            "positive_folds": "1",
+            "negative_folds": "1",
+            "zero_folds": "0",
+            "missing_condition_folds": "0",
+            "undefined_auroc_folds": "0",
+            "same_nonzero_direction": "False",
+        }
+    ]
+    report = outputs["report"].read_text()
+    assert "Primary projection-by-context interaction by validation fold" in report
+    assert "Positive values mean projection has a more favorable AUROC effect" in report
+    assert "no cross-fold interaction estimate is pooled" in report
+
+
+def test_compare_validation_folds_marks_missing_primary_conditions(
+    tmp_path: Path,
+) -> None:
+    all_conditions = (
+        "simclr-frozen",
+        "simclr-hospital-projected",
+        "cross-hospital-frozen",
+        "cross-hospital-hospital-projected",
+    )
+    positive_interaction = {
+        "simclr-frozen": np.asarray([0.1, 0.2, 0.8, 0.9, 0.3, 0.7]),
+        "simclr-hospital-projected": np.asarray([0.9, 0.8, 0.2, 0.1, 0.7, 0.3]),
+        "cross-hospital-frozen": np.full(6, 0.5),
+        "cross-hospital-hospital-projected": np.asarray([0.1, 0.2, 0.8, 0.9, 0.3, 0.7]),
+    }
+    _write_run(
+        tmp_path / "hospital-1",
+        hospital_id=1,
+        seed=42,
+        experiment_names=("baseline", *all_conditions),
+        probabilities_by_experiment=positive_interaction,
+    )
+    incomplete_conditions = tuple(
+        condition for condition in all_conditions if condition != "simclr-hospital-projected"
+    )
+    _write_run(
+        tmp_path / "hospital-4",
+        hospital_id=4,
+        seed=43,
+        experiment_names=("baseline", *incomplete_conditions),
+        probabilities_by_experiment=positive_interaction,
+    )
+
+    outputs = compare_validation_folds(
+        [tmp_path / "hospital-1", tmp_path / "hospital-4"],
+        tmp_path / "incomplete-interaction-comparison",
+        bootstrap_replicates=5,
+    )
+
+    interactions = list(csv.DictReader(outputs["primary_interactions"].open()))
+    assert interactions[0]["status"] == "complete"
+    assert interactions[1]["status"] == "missing_conditions"
+    assert interactions[1]["missing_conditions"] == "simclr-hospital-projected"
+    assert interactions[1]["estimate"] == ""
+    consistency = list(
+        csv.DictReader(outputs["primary_interaction_consistency"].open())
+    )
+    assert consistency[0]["estimable_folds"] == "1"
+    assert consistency[0]["missing_condition_folds"] == "1"
+    assert consistency[0]["same_nonzero_direction"] == ""

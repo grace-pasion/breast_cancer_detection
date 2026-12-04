@@ -325,6 +325,29 @@ seed on one alternate fold and has not been independently reproduced.
 
 ### Analysis and inference results
 
+- **Cross-fold primary-interaction analysis, seed 42** — run
+  `fold-comparison-primary-interaction-20261204-cpu`; compares the completed
+  official fold (training hospitals 0/3/4, validation 1, test 2; training seed
+  42) and alternate fold (training hospitals 0/1/3, validation 4, test 2;
+  training seed 43). The primary conditions are SimCLR frozen, SimCLR
+  hospital-projected, cross-hospital frozen, and cross-hospital
+  hospital-projected. Uses validation predictions only, with 200 paired
+  slide-bootstrap replicates per fold and bootstrap seed 42. Analysis only;
+  no model training or inference, and test predictions are not loaded.
+  - **Output:** `/home/gpasion0/nobackup/archive/context-swap/runs/fold-comparison-primary-interaction-20261204-cpu/`.
+  - **Status:** completed locally on CPU; no Slurm job ID. Hospital 1 has all
+    four conditions and 34,904 validation patches. Its interaction estimate is
+    −0.00061 AUROC (95% paired slide-bootstrap interval
+    [−0.00125, +0.00047]; 200/200 valid replicates), which is inconclusive
+    because the interval includes zero. Hospital 4 has 132,052 validation
+    patches but lacks `simclr-frozen` and `simclr-hospital-projected`, so its
+    interaction is not estimable; the report records those conditions as
+    missing. Direction consistency across folds cannot be assessed. No
+    cross-fold estimate is pooled.
+  - **Outputs:** `primary_interactions.csv`,
+    `primary_interaction_consistency.csv`, fold comparison report, and run
+    metadata in the output directory above. Existing baseline-relative
+    comparisons and validation metrics are also reproduced there.
 - **Fold-aware validation comparison, official seed 42 and alternate-fold
   seed 43** — run `fold-comparison-validation-only-seed42-20261204-cpu`;
   local CPU analysis (no Slurm job), comparing the completed official run

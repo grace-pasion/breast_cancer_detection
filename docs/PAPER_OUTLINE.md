@@ -71,7 +71,10 @@ Use the preregistered validation-hospital AUROC interaction:
 Explain the sign convention and report its paired slide-cluster bootstrap
 interval and valid-replicate count. Treat it as a comparison of these
 conditions on this validation hospital, not an estimate of effects across
-hospitals.
+hospitals. When multiple validation folds have all four conditions, report the
+interaction and paired interval separately for each fold, note any missing
+conditions, and describe direction consistency without pooling folds into a
+hospital-population estimate.
 
 ### 3.4 Secondary outcomes and diagnostics
 
