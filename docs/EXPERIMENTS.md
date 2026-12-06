@@ -7,6 +7,22 @@ across training seeds or a population of hospitals.
 
 ## Experiments run
 
+- **Primary-interaction leave-one-slide-out influence, seed 42** — run
+  `slide-influence-official-seed42-20261206-cpu`; local CPU analysis, no Slurm
+  job ID. Uses the completed official seed-42 run
+  `context-swap-resub-b200-20261122-5h` (training hospitals 0/3/4,
+  validation hospital 1, test hospital 2) and the four aligned validation
+  prediction sidecars for SimCLR/cross-hospital frozen and hospital-projected
+  conditions. Analysis only: recomputes the full AUROC interaction and once
+  per omitted validation slide; no training, model inference, bootstrap, or
+  test-prediction loading. Output:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/slide-influence-official-seed42-20261206-cpu/`.
+  - **Status:** completed locally on CPU; no Slurm job ID. The full interaction
+    was −0.000613. All 10 leave-one-slide-out estimates were valid and remained
+    negative, ranging from −0.000821 to −0.000048. Omitting validation slide
+    13 changed the estimate most (absolute change 0.000566), leaving it at
+    −0.000048. These are influence diagnostics, not confidence intervals; the
+    range is conditional on this single validation hospital and training seed.
 - **Context-by-projection full CPU analysis, seed 42** — run
   `context-projection-interaction-official-seed42-20261204-cpu-full`; official
   WILDS split (train hospitals 0/3/4, validation hospital 1, test hospital 2);

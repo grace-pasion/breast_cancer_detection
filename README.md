@@ -405,6 +405,29 @@ checkpoint, augments training images only, and writes a new
 bash scripts/submit_hed_augmentation.sh <run-name> <pilot-analysis-job-id> [seed]
 ```
 
+### Primary-interaction slide influence
+
+The leave-one-slide-out analysis uses only validation prediction sidecars to
+measure how much omitting each slide changes the primary four-condition AUROC
+interaction. It reports the full estimate, the range across valid slide
+omissions, and the slide whose omission changes the estimate most. An omission
+that leaves only one label class is recorded with `undefined_auroc`, not
+silently excluded. These are influence diagnostics, not confidence intervals
+or estimates of seed-to-seed or hospital-population uncertainty. Test
+predictions are not loaded.
+
+```bash
+context-swap-slide-influence \
+  --run-dir /path/to/official-run \
+  --output-dir /path/to/new-slide-influence
+```
+
+The run must contain validation predictions for all four primary conditions.
+The output directory must be new. Outputs are
+`primary_interaction_leave_one_slide_out.csv`,
+`primary_interaction_influence_summary.csv`, and `run_metadata.json`. Record
+the analysis run in [`docs/EXPERIMENTS.md`](./docs/EXPERIMENTS.md).
+
 For future runs, record the exact checkout and Python environment before
 submission (`git rev-parse HEAD`, `git status --short`, `python --version`, and
 `python -m pip freeze`) alongside the run name. `results.json` stores the
