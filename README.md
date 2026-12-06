@@ -413,20 +413,38 @@ interaction. It reports the full estimate, the range across valid slide
 omissions, and the slide whose omission changes the estimate most. An omission
 that leaves only one label class is recorded with `undefined_auroc`, not
 silently excluded. These are influence diagnostics, not confidence intervals
-or estimates of seed-to-seed or hospital-population uncertainty. Test
-predictions are not loaded.
+or estimates of seed-to-seed or hospital-population uncertainty.
 
 ```bash
 context-swap-slide-influence \
   --run-dir /path/to/official-run \
-  --output-dir /path/to/new-slide-influence
+  --output-dir /path/to/new-slide-influence \
+  --dose-response-dir /path/to/official-run/dose-response
 ```
 
-The run must contain validation predictions for all four primary conditions.
-The output directory must be new. Outputs are
+The run must contain validation predictions for all four primary interaction
+conditions. With `--dose-response-dir`, the command pairs validation rows in
+`predictions.csv` against each model's original-context predictions and checks
+sample, label, slide, hospital, and probability-change alignment. Test rows
+are excluded. The paired-prediction CSV is patch-level; the separate
+`context_response_by_slide.csv` aggregates signed/absolute probability changes
+and thresholded error changes by source slide, donor condition, and dose.
+Errors use a fixed probability threshold of 0.5; an error change of −1 means
+corrected, +1 newly incorrect, and 0 unchanged. The SVG shows the primary
+interaction's leave-one-slide-out values and the distribution of slide-level
+absolute probability changes across doses for the four primary models. Its
+context-response dots average donor modes/hospitals within each slide, while
+the CSV preserves donor strata.
+
+Outputs are
 `primary_interaction_leave_one_slide_out.csv`,
-`primary_interaction_influence_summary.csv`, and `run_metadata.json`. Record
-the analysis run in [`docs/EXPERIMENTS.md`](./docs/EXPERIMENTS.md).
+`primary_interaction_influence_summary.csv`,
+`context_response_paired_predictions.csv`,
+`context_response_by_slide.csv`, `slide_influence_context_response.svg`, and
+`run_metadata.json`. The output directory must be new. Record analysis runs in
+[`docs/EXPERIMENTS.md`](./docs/EXPERIMENTS.md). Context-response summaries are
+descriptive for the sampled validation patches, donors, and single training
+seed; they are not confidence intervals or causal estimates.
 
 For future runs, record the exact checkout and Python environment before
 submission (`git rev-parse HEAD`, `git status --short`, `python --version`, and

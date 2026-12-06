@@ -7,6 +7,36 @@ across training seeds or a population of hospitals.
 
 ## Experiments run
 
+- **Slide-level context-response heterogeneity, seed 42** — run
+  `slide-influence-context-response-official-seed42-20261206-cpu`; local CPU
+  analysis, no Slurm job ID. Uses the completed official seed-42 run
+  `context-swap-resub-b200-20261122-5h` and its aligned four-condition
+  validation prediction sidecars, plus the official dose-response
+  `predictions.csv` across 22 model conditions (512 sampled validation
+  patches/model, five requested doses, random and morphology-matched donors
+  from hospitals 0/3/4). Pairs each donor/dose prediction to its original
+  source-patch prediction, summarizes context and thresholded error changes
+  by source slide, and generates a combined SVG. Analysis only; test rows are
+  excluded; no model training or inference. Output:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/slide-influence-context-response-official-seed42-20261206-cpu/`.
+  - **Status:** completed locally on CPU. The paired output contains 337,920
+    validation predictions and the slide-level output 6,600 summaries across
+    22 model conditions, 10 slides, five doses, and the available donor
+    conditions. At dose 1.0, the median slide-level mean absolute probability
+    change (range across slides), averaging donor modes/hospitals within each
+    slide, was 0.4008 (0.3259–0.4287) for SimCLR frozen and 0.4002
+    (0.3252–0.4277) for SimCLR hospital-projected; cross-hospital frozen and
+    hospital-projected were 0.00545 (0.00131–0.01459) and 0.00547
+    (0.00133–0.01464), respectively. Mean per-slide net error-rate changes
+    were +22.5 and +22.6 percentage points for the SimCLR conditions, versus
+    +0.3 and +0.03 points for the cross-hospital conditions. Responses are
+    descriptive of sampled validation patches and donor conditions; these
+    contrasts do not establish causal effects or generalize across hospitals.
+    In plain terms, at the strongest context swap, SimCLR predictions shifted
+    by about 40 probability points on average, while cross-hospital predictions
+    shifted by about half a point; error rates rose about 23 points for SimCLR
+    and were nearly unchanged for cross-hospital models.
+    The SVG and separate patch-/slide-level CSVs are in the output directory.
 - **Primary-interaction leave-one-slide-out influence, seed 42** — run
   `slide-influence-official-seed42-20261206-cpu`; local CPU analysis, no Slurm
   job ID. Uses the completed official seed-42 run
