@@ -7,6 +7,25 @@ across training seeds or a population of hospitals.
 
 ## Experiments run
 
+- **Matched cue-mask/context-swap intervention audit, seed 42** — Slurm job
+  16113039 completed on `cs2` using one H100 GPU. It evaluated 512 official
+  validation patches (hospital 1) with four frozen SimCLR/cross-hospital
+  models, using donors from training hospitals 0/3/4. The views were original,
+  center-only, context-only, hard swap, and 4-/8-pixel feathered swaps. This
+  was inference only: no training or test evaluation. All 500 paired
+  slide-bootstrap replicates were valid. Output:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-resub-b200-20261122-5h/intervention-audit-official-seed42-20261206/`.
+  - **Plain-language result:** On this sample, ordinary SimCLR AUROC was 0.900
+    on original patches and averaged 0.541 across donor hospitals after hard
+    swaps. Feathering raised it to 0.598 (4 px) and 0.640 (8 px), but it stayed
+    below the original score. Cross-hospital SimCLR remained near 0.82 under
+    hard and feathered swaps, with mean absolute probability changes of 0.0061
+    for hard swaps and 0.0035 for 8-pixel feathering. This suggests less
+    context sensitivity for this model on this sample; it does not establish
+    broad hospital generalization. Mean-filled center/context views are
+    artificial perturbations, and results are conditional on one seed and one
+    validation hospital.
+
 - **Calibration under context replacement, official validation, seed 42** —
   run `calibration-dose-response-official-all-22-validation-seed42-20261206-cpu`;
   local CPU summary of the existing all-22-condition official dose-response
