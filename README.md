@@ -627,8 +627,11 @@ at a time. It compares random donors with the existing coarse 4 × 4
 tissue-occupancy-matched donors. The default requested doses are 0%, 25%, 50%,
 75%, and 100%; the output also records the realized pixel fractions because
 the image is replaced in whole concentric shells. For each same patch, it
-reports AUROC, AUPRC, Brier score, absolute probability change, and feature
-cosine distance from the original prediction.
+reports AUROC, AUPRC, Brier score, calibration-in-the-large, calibration
+slope, absolute probability change, and feature cosine distance from the
+original prediction. Reliability bins use fixed equal-width probability
+intervals; their mean predicted probability and observed positive rate include
+paired whole-slide bootstrap intervals.
 
 Run this on a completed standard run or hospital-fold run that contains
 `baseline` and `cross-hospital` classifier checkpoints. Fold membership is
@@ -652,7 +655,11 @@ Use `--donor-replicates 5` to repeat donor selection five times; the default
 is one draw.
 The command refuses to overwrite an existing output directory. It writes
 `metrics.csv` with 95% percentile intervals and valid-replicate counts for
-AUROC, AUPRC, Brier score, probability change, and feature distance, plus
+AUROC, AUPRC, Brier score, calibration-in-the-large, calibration slope,
+probability change, and feature distance; `reliability_bins.csv` reports
+fixed-bin mean probabilities and observed rates with slide-bootstrap
+intervals. `dose-response-calibration.svg` plots calibration-in-the-large
+(ideal 0) and slope (ideal 1) across context doses. It also writes
 `predictions.csv` with source and donor sample/slide IDs,
 `donor_sensitivity.csv` with mean, standard deviation, minimum, and maximum
 across donor draws, `dose-response-auroc.svg`, and `run_metadata.json`. Each
@@ -666,6 +673,20 @@ within-hospital slide-sampling uncertainty only; they are conditional on the
 sampled patches and selected donor patches and do not capture training-seed or
 hospital-population uncertainty. The existing pilot files predate this
 feature; rerun the analysis to generate intervals and donor summaries.
+
+To calculate calibration diagnostics from an existing dose-response
+`predictions.csv` without loading images, checkpoints, or running inference:
+
+```bash
+context-swap-calibration \
+  --predictions-csv /path/to/dose-response/predictions.csv \
+  --output-dir /path/to/new-calibration-summary \
+  --splits validation
+```
+
+By default this uses all model conditions in the file and 500 paired
+whole-slide bootstrap replicates. It writes calibration metrics,
+fixed-bin reliability summaries, and `dose-response-calibration.svg`.
 
 The first GPU pilot completed for
 `context-swap-generalization-pilot-fold4-test2-seed43` (training seed 43,

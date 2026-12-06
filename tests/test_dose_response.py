@@ -14,6 +14,7 @@ from torch.utils.data import Dataset
 
 from context_swap import dose_response
 from context_swap.data import CamelyonSplits, HospitalImageDataset
+from context_swap.metrics import calibration_metrics
 
 
 class _FakeSubset(Dataset):
@@ -44,6 +45,90 @@ class _TinyClassifier(nn.Module):
 
     def forward_features(self, images: torch.Tensor) -> torch.Tensor:
         return images.mean(dim=(2, 3))
+
+
+def test_calibration_metrics_estimate_logistic_intercept_and_slope() -> None:
+    labels: list[int] = []
+    probabilities: list[float] = []
+    for probability in np.linspace(0.1, 0.9, 9):
+        positive_count = round(float(probability) * 100)
+        labels.extend([1] * positive_count + [0] * (100 - positive_count))
+        probabilities.extend([float(probability)] * 100)
+
+    metrics = calibration_metrics(labels, probabilities)
+
+    assert metrics["calibration_in_the_large"] == pytest.approx(0.0, abs=0.01)
+    assert metrics["calibration_slope"] == pytest.approx(1.0, abs=0.03)
+
+
+def test_calibration_metrics_are_undefined_without_both_classes_or_score_variation() -> None:
+    single_class = calibration_metrics([0, 0], [0.2, 0.8])
+    constant_scores = calibration_metrics([0, 1], [0.5, 0.5])
+
+    assert single_class == {
+        "calibration_in_the_large": None,
+        "calibration_slope": None,
+    }
+    assert constant_scores["calibration_in_the_large"] == pytest.approx(0.0)
+    assert constant_scores["calibration_slope"] is None
+
+
+def test_saved_prediction_calibration_analysis_needs_no_inference(
+    tmp_path: Path,
+) -> None:
+    predictions_path = tmp_path / "predictions.csv"
+    records: list[dict[str, Any]] = []
+    for mode, donor_hospital, dose, probabilities in (
+        ("original", "", 0.0, [0.2, 0.8]),
+        ("random", 0, 1.0, [0.35, 0.65]),
+    ):
+        for sample_id, (label, probability) in enumerate(
+            zip((0, 1), probabilities, strict=True)
+        ):
+            records.append(
+                {
+                    "model": "baseline",
+                    "split": "validation",
+                    "donor_mode": mode,
+                    "donor_hospital": donor_hospital,
+                    "donor_replicate": "" if mode == "original" else 0,
+                    "dose": dose,
+                    "actual_context_fraction": dose,
+                    "sample_id": sample_id,
+                    "slide_id": 10 + sample_id,
+                    "donor_sample_id": "" if mode == "original" else 20 + sample_id,
+                    "donor_slide_id": "" if mode == "original" else 30 + sample_id,
+                    "hospital_id": 1,
+                    "label": label,
+                    "probability": probability,
+                    "abs_probability_change": 0.0,
+                    "feature_cosine_distance": 0.0,
+                }
+            )
+    with predictions_path.open("w", newline="") as output_file:
+        writer = csv.DictWriter(output_file, fieldnames=dose_response.PREDICTION_FIELDS)
+        writer.writeheader()
+        writer.writerows(records)
+
+    output_dir = tmp_path / "calibration"
+    metadata = dose_response.run_calibration_from_predictions(
+        predictions_path,
+        output_dir,
+        split_names=("validation",),
+        bootstrap_replicates=20,
+        seed=3,
+    )
+
+    with (output_dir / "calibration_metrics.csv").open(newline="") as metrics_file:
+        metrics = list(csv.DictReader(metrics_file))
+    with (output_dir / "reliability_bins.csv").open(newline="") as reliability_file:
+        reliability = list(csv.DictReader(reliability_file))
+    assert len(metrics) == 2
+    assert len(reliability) == 2 * dose_response.RELIABILITY_BIN_COUNT
+    assert metadata["training_or_model_inference"] is False
+    assert metadata["selected_splits"] == ["validation"]
+    assert all(int(row["calibration_in_the_large_ci_valid_replicates"]) > 0 for row in metrics)
+    ElementTree.parse(output_dir / "dose-response-calibration.svg")
 
 
 def test_dose_response_writes_aligned_metrics_predictions_and_figure(
@@ -122,11 +207,14 @@ def test_dose_response_writes_aligned_metrics_predictions_and_figure(
         metrics = list(csv.DictReader(metrics_file))
     with (output_dir / "predictions.csv").open(newline="") as predictions_file:
         predictions = list(csv.DictReader(predictions_file))
+    with (output_dir / "reliability_bins.csv").open(newline="") as reliability_file:
+        reliability = list(csv.DictReader(reliability_file))
     with (output_dir / "donor_sensitivity.csv").open(newline="") as summary_file:
         donor_summary = list(csv.DictReader(summary_file))
     assert len(metrics) == 34
     assert len(predictions) == 68
-    assert len(donor_summary) == 80
+    assert len(reliability) == len(metrics) * dose_response.RELIABILITY_BIN_COUNT
+    assert len(donor_summary) == 112
     assert len(bootstrap_weights_seen) == len(metrics)
     assert all(
         np.array_equal(bootstrap_weights_seen[0], weights)
@@ -143,14 +231,36 @@ def test_dose_response_writes_aligned_metrics_predictions_and_figure(
     assert "donor_selection_seed_formula" in saved_metadata
     assert all(int(row["brier_score_ci_valid_replicates"]) == 50 for row in metrics)
     assert all(int(row["auroc_ci_valid_replicates"]) > 0 for row in metrics)
+    assert all(
+        int(row["calibration_in_the_large_ci_valid_replicates"]) > 0
+        for row in metrics
+    )
     assert "auroc_ci_lower" in metrics[0]
     assert "auprc_ci_upper" in metrics[0]
+    assert "calibration_slope_ci_lower" in metrics[0]
+    first_reliability_rows = [
+        row
+        for row in reliability
+        if row["model"] == "baseline"
+        and row["split"] == "test"
+        and row["donor_mode"] == "original"
+    ]
+    assert len(first_reliability_rows) == dose_response.RELIABILITY_BIN_COUNT
+    assert sum(int(row["count"]) for row in first_reliability_rows) == 2
+    assert all(
+        0 < int(row["observed_rate_ci_valid_replicates"]) <= 50
+        for row in first_reliability_rows
+        if int(row["count"]) > 0
+    )
     svg_path = output_dir / "dose-response-auroc.svg"
     svg_text = svg_path.read_text()
     assert "mean across 2 donor draws" in svg_text
     assert "95% slide-bootstrap intervals" in svg_text
     assert 'r="2"' in svg_text
     ElementTree.parse(svg_path)
+    calibration_svg = output_dir / "dose-response-calibration.svg"
+    assert "Calibration under context replacement" in calibration_svg.read_text()
+    ElementTree.parse(calibration_svg)
     selected_donors: dict[tuple[str, str], set[str]] = {}
     for row in predictions:
         if row["donor_mode"] != "random" or row["donor_hospital"] != "0":

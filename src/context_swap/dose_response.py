@@ -26,7 +26,7 @@ from context_swap.data import (
     swap_context_dose,
 )
 from context_swap.generalization import build_hospital_fold
-from context_swap.metrics import binary_classification_metrics
+from context_swap.metrics import binary_classification_metrics, calibration_metrics
 from context_swap.models import BinaryClassifier, load_binary_classifier_checkpoint
 
 DonorMode = Literal["random", "morphology-matched"]
@@ -35,9 +35,12 @@ BOOTSTRAP_METRICS = (
     "auroc",
     "auprc",
     "brier_score",
+    "calibration_in_the_large",
+    "calibration_slope",
     "mean_abs_probability_change",
     "mean_feature_cosine_distance",
 )
+RELIABILITY_BIN_COUNT = 10
 METRIC_FIELDS = (
     "model",
     "split",
@@ -51,6 +54,8 @@ METRIC_FIELDS = (
     "auroc",
     "auprc",
     "brier_score",
+    "calibration_in_the_large",
+    "calibration_slope",
     "mean_abs_probability_change",
     "mean_feature_cosine_distance",
     *(
@@ -62,6 +67,46 @@ METRIC_FIELDS = (
             f"{metric}_ci_valid_replicates",
         )
     ),
+)
+RELIABILITY_FIELDS = (
+    "model",
+    "split",
+    "donor_mode",
+    "donor_hospital",
+    "donor_replicate",
+    "dose",
+    "actual_context_fraction",
+    "bin_index",
+    "bin_lower",
+    "bin_upper",
+    "count",
+    "mean_probability",
+    "mean_probability_ci_lower",
+    "mean_probability_ci_upper",
+    "mean_probability_ci_valid_replicates",
+    "observed_rate",
+    "observed_rate_ci_lower",
+    "observed_rate_ci_upper",
+    "observed_rate_ci_valid_replicates",
+)
+CALIBRATION_FIELDS = (
+    "model",
+    "split",
+    "donor_mode",
+    "donor_hospital",
+    "donor_replicate",
+    "dose",
+    "actual_context_fraction",
+    "count",
+    "positive_rate",
+    "calibration_in_the_large",
+    "calibration_slope",
+    "calibration_in_the_large_ci_lower",
+    "calibration_in_the_large_ci_upper",
+    "calibration_in_the_large_ci_valid_replicates",
+    "calibration_slope_ci_lower",
+    "calibration_slope_ci_upper",
+    "calibration_slope_ci_valid_replicates",
 )
 DONOR_SENSITIVITY_FIELDS = (
     "model",
@@ -226,6 +271,15 @@ def _bootstrap_metric_intervals(
                     )
                 )
             )
+        calibration = calibration_metrics(
+            replicate_labels,
+            replicate_probabilities,
+            sample_weight=replicate_weights,
+        )
+        for metric in ("calibration_in_the_large", "calibration_slope"):
+            value = calibration[metric]
+            if value is not None:
+                distributions[metric].append(value)
         distributions["brier_score"].append(
             float(
                 np.average(
@@ -238,6 +292,55 @@ def _bootstrap_metric_intervals(
             distributions[metric].append(
                 float(np.average(values[included], weights=replicate_weights))
             )
+
+    intervals: dict[str, float | int | None] = {}
+    for metric, values in distributions.items():
+        if values:
+            lower, upper = np.quantile(values, [0.025, 0.975])
+            intervals[f"{metric}_ci_lower"] = float(lower)
+            intervals[f"{metric}_ci_upper"] = float(upper)
+        else:
+            intervals[f"{metric}_ci_lower"] = None
+            intervals[f"{metric}_ci_upper"] = None
+        intervals[f"{metric}_ci_valid_replicates"] = len(values)
+    return intervals
+
+
+def _bootstrap_calibration_intervals(
+    labels: np.ndarray,
+    probabilities: np.ndarray,
+    slides: np.ndarray,
+    slide_values: np.ndarray,
+    slide_weights: np.ndarray,
+) -> dict[str, float | int | None]:
+    if not (labels.shape == probabilities.shape == slides.shape):
+        raise ValueError("Calibration labels, probabilities, and slide IDs must align.")
+    if slide_weights.ndim != 2 or slide_weights.shape[1] != len(slide_values):
+        raise ValueError("Calibration bootstrap weights do not match the slide IDs.")
+    slide_indices = np.searchsorted(slide_values, slides)
+    if np.any(slide_indices >= len(slide_values)) or not np.array_equal(
+        slide_values[slide_indices],
+        slides,
+    ):
+        raise ValueError("Calibration prediction slides do not match the bootstrap sample.")
+
+    distributions: dict[str, list[float]] = {
+        "calibration_in_the_large": [],
+        "calibration_slope": [],
+    }
+    for replicate_weights in slide_weights:
+        weights = replicate_weights[slide_indices]
+        included = weights > 0
+        if np.unique(labels[included]).size != 2:
+            continue
+        calibration = calibration_metrics(
+            labels[included],
+            probabilities[included],
+            sample_weight=weights[included],
+        )
+        for metric, value in calibration.items():
+            if value is not None:
+                distributions[metric].append(value)
 
     intervals: dict[str, float | int | None] = {}
     for metric, values in distributions.items():
@@ -477,6 +580,7 @@ def _metric_row(
     slide_weights: np.ndarray,
 ) -> dict[str, Any]:
     metrics = binary_classification_metrics(predictions.labels, predictions.probabilities)
+    calibration = calibration_metrics(predictions.labels, predictions.probabilities)
     if reference is None:
         probability_changes = np.zeros_like(predictions.probabilities)
         feature_distances = np.zeros_like(predictions.probabilities)
@@ -515,10 +619,122 @@ def _metric_row(
         "dose": dose,
         "actual_context_fraction": actual_fraction,
         **metrics,
+        **calibration,
         "mean_abs_probability_change": float(probability_changes.mean()),
         "mean_feature_cosine_distance": float(feature_distances.mean()),
         **bootstrap_intervals,
     }
+
+
+def _reliability_bin_rows(
+    model: str,
+    split_name: str,
+    mode: str,
+    donor_hospital: int | None,
+    dose: float,
+    actual_fraction: float,
+    predictions: _Predictions,
+    donor_replicate: int | None,
+    slide_values: np.ndarray,
+    slide_weights: np.ndarray,
+) -> list[dict[str, Any]]:
+    labels = predictions.labels
+    probabilities = predictions.probabilities
+    slides = predictions.slides
+    if not (labels.shape == probabilities.shape == slides.shape):
+        raise ValueError("Reliability labels, probabilities, and slides must align.")
+    if slide_weights.ndim != 2 or slide_weights.shape[1] != len(slide_values):
+        raise ValueError("Reliability bootstrap weights do not match the slide IDs.")
+    slide_indices = np.searchsorted(slide_values, slides)
+    if np.any(slide_indices >= len(slide_values)) or not np.array_equal(
+        slide_values[slide_indices],
+        slides,
+    ):
+        raise ValueError("Reliability prediction slides do not match the bootstrap sample.")
+    bin_edges = np.linspace(0.0, 1.0, RELIABILITY_BIN_COUNT + 1)
+    bin_indices = np.minimum(
+        (probabilities * RELIABILITY_BIN_COUNT).astype(np.int64),
+        RELIABILITY_BIN_COUNT - 1,
+    )
+    sample_weights = slide_weights[:, slide_indices]
+
+    rows: list[dict[str, Any]] = []
+    for bin_index in range(RELIABILITY_BIN_COUNT):
+        selected = bin_indices == bin_index
+        count = int(selected.sum())
+        mean_probability = (
+            float(probabilities[selected].mean()) if count else None
+        )
+        observed_rate = float(labels[selected].mean()) if count else None
+        if selected.any():
+            bin_weights = sample_weights[:, selected]
+            bootstrap_counts = bin_weights.sum(axis=1)
+            valid = bootstrap_counts > 0
+            bin_bootstrap_predictions = (
+                bin_weights @ probabilities[selected]
+            )[valid] / bootstrap_counts[valid]
+            bin_bootstrap_outcomes = (bin_weights @ labels[selected])[valid] / (
+                bootstrap_counts[valid]
+            )
+        else:
+            bin_bootstrap_predictions = np.asarray([], dtype=np.float64)
+            bin_bootstrap_outcomes = np.asarray([], dtype=np.float64)
+        prediction_intervals = (
+            np.quantile(bin_bootstrap_predictions, [0.025, 0.975])
+            if bin_bootstrap_predictions.size
+            else (None, None)
+        )
+        outcome_intervals = (
+            np.quantile(bin_bootstrap_outcomes, [0.025, 0.975])
+            if bin_bootstrap_outcomes.size
+            else (None, None)
+        )
+        rows.append(
+            {
+                "model": model,
+                "split": split_name,
+                "donor_mode": mode,
+                "donor_hospital": "" if donor_hospital is None else donor_hospital,
+                "donor_replicate": (
+                    "" if donor_replicate is None else donor_replicate
+                ),
+                "dose": dose,
+                "actual_context_fraction": actual_fraction,
+                "bin_index": bin_index,
+                "bin_lower": float(bin_edges[bin_index]),
+                "bin_upper": float(bin_edges[bin_index + 1]),
+                "count": count,
+                "mean_probability": mean_probability,
+                "mean_probability_ci_lower": (
+                    float(prediction_intervals[0])
+                    if prediction_intervals[0] is not None
+                    else None
+                ),
+                "mean_probability_ci_upper": (
+                    float(prediction_intervals[1])
+                    if prediction_intervals[1] is not None
+                    else None
+                ),
+                "mean_probability_ci_valid_replicates": int(
+                    bin_bootstrap_predictions.size
+                ),
+                "observed_rate": observed_rate,
+                "observed_rate_ci_lower": (
+                    float(outcome_intervals[0])
+                    if outcome_intervals[0] is not None
+                    else None
+                ),
+                "observed_rate_ci_upper": (
+                    float(outcome_intervals[1])
+                    if outcome_intervals[1] is not None
+                    else None
+                ),
+                "observed_rate_ci_valid_replicates": int(
+                    bin_bootstrap_outcomes.size
+                ),
+            }
+        )
+    return rows
 
 
 def _donor_sensitivity_rows(
@@ -771,6 +987,461 @@ def _write_dose_response_svg(
     path.write_text("\n".join(parts) + "\n")
 
 
+def _write_calibration_dose_response_svg(
+    metrics: list[dict[str, Any]],
+    path: Path,
+    donor_replicates: int,
+) -> None:
+    series_keys = sorted(
+        {
+            (row["model"], row["donor_mode"], row["donor_hospital"])
+            for row in metrics
+            if row["donor_mode"] != "original"
+        },
+        key=lambda item: (item[0], item[1], item[2]),
+    )
+    palette = (
+        "#1565c0",
+        "#d84315",
+        "#2e7d32",
+        "#6a1b9a",
+        "#00838f",
+        "#ad1457",
+        "#5d4037",
+        "#455a64",
+        "#ef6c00",
+        "#283593",
+        "#558b2f",
+        "#c62828",
+    )
+    metric_specs = (
+        ("calibration_in_the_large", "Calibration-in-the-large", 0.0),
+        ("calibration_slope", "Calibration slope", 1.0),
+    )
+    panel_lefts = {"validation": 100, "test": 755}
+    panel_tops = {metric_specs[0][0]: 115, metric_specs[1][0]: 470}
+    plot_width, plot_height = 500, 245
+    legend_y = 785
+    legend_rows = (len(series_keys) + 2) // 3
+    height = max(850, legend_y + legend_rows * 22 + 48)
+    parts = [
+        (
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="1410" height="{height}" '
+            f'viewBox="0 0 1410 {height}">'
+        ),
+        '<rect width="100%" height="100%" fill="white"/>',
+        (
+            '<text x="705" y="34" text-anchor="middle" font-family="sans-serif" '
+            'font-size="23" font-weight="bold">Calibration under context replacement</text>'
+        ),
+        (
+            '<text x="705" y="59" text-anchor="middle" font-family="sans-serif" '
+            f'font-size="12">Mean line across {donor_replicates} donor draws; '
+            'whiskers are conditional 95% slide-bootstrap intervals</text>'
+        ),
+    ]
+
+    for metric, title, ideal in metric_specs:
+        for split_name, left in panel_lefts.items():
+            rows = [
+                row
+                for row in metrics
+                if row["split"] == split_name
+                and row["donor_mode"] != "original"
+                and row[metric] is not None
+            ]
+            if not rows:
+                continue
+            values = [float(row[metric]) for row in rows]
+            for row in rows:
+                lower = row[f"{metric}_ci_lower"]
+                upper = row[f"{metric}_ci_upper"]
+                if lower is not None:
+                    values.append(float(lower))
+                if upper is not None:
+                    values.append(float(upper))
+            minimum, maximum = min([*values, ideal]), max([*values, ideal])
+            padding = max((maximum - minimum) * 0.08, 0.05)
+            y_min, y_max = minimum - padding, maximum + padding
+            x0, y0 = left, panel_tops[metric]
+            parts.append(
+                f'<text x="{x0 + plot_width / 2}" y="{y0 - 20}" text-anchor="middle" '
+                f'font-family="sans-serif" font-size="16" font-weight="bold">'
+                f'{html.escape(split_name.title())}: {html.escape(title)}</text>'
+            )
+            for tick_index in range(5):
+                fraction = tick_index / 4
+                value = y_min + fraction * (y_max - y_min)
+                y = y0 + plot_height * (1 - fraction)
+                parts.extend(
+                    [
+                        (
+                            f'<line x1="{x0}" y1="{y:.1f}" '
+                            f'x2="{x0 + plot_width}" y2="{y:.1f}" stroke="#dddddd"/>'
+                        ),
+                        (
+                            f'<text x="{x0 - 9}" y="{y + 4:.1f}" text-anchor="end" '
+                            f'font-family="sans-serif" font-size="10">{value:.2f}</text>'
+                        ),
+                    ]
+                )
+            ideal_y = y0 + (1 - (ideal - y_min) / (y_max - y_min)) * plot_height
+            parts.extend(
+                [
+                    (
+                        f'<line x1="{x0}" y1="{ideal_y:.1f}" '
+                        f'x2="{x0 + plot_width}" y2="{ideal_y:.1f}" '
+                        'stroke="#555" stroke-dasharray="3 4"/>'
+                    ),
+                    (
+                        f'<line x1="{x0}" y1="{y0}" x2="{x0}" '
+                        f'y2="{y0 + plot_height}" stroke="#333"/>'
+                    ),
+                    (
+                        f'<line x1="{x0}" y1="{y0 + plot_height}" '
+                        f'x2="{x0 + plot_width}" y2="{y0 + plot_height}" stroke="#333"/>'
+                    ),
+                ]
+            )
+            doses = sorted({float(row["dose"]) for row in rows})
+            fractions = {
+                dose: float(
+                    next(row for row in rows if float(row["dose"]) == dose)[
+                        "actual_context_fraction"
+                    ]
+                )
+                for dose in doses
+            }
+            for dose in doses:
+                fraction = fractions[dose]
+                x = x0 + fraction * plot_width
+                parts.append(
+                    f'<text x="{x:.1f}" y="{y0 + plot_height + 17}" '
+                    f'text-anchor="middle" font-family="sans-serif" font-size="10">'
+                    f'{fraction:.0%}</text>'
+                )
+            parts.append(
+                f'<text x="{x0 + plot_width / 2}" y="{y0 + plot_height + 34}" '
+                'text-anchor="middle" font-family="sans-serif" font-size="11">'
+                'Realized context replaced</text>'
+            )
+
+            for series_index, key in enumerate(series_keys):
+                series_rows = [
+                    row
+                    for row in rows
+                    if (row["model"], row["donor_mode"], row["donor_hospital"]) == key
+                ]
+                if not series_rows:
+                    continue
+                color = palette[series_index % len(palette)]
+                dash = (
+                    ' stroke-dasharray="6 4"'
+                    if key[1] == "morphology-matched"
+                    else ""
+                )
+                mean_points: list[tuple[float, float]] = []
+                for dose in sorted({float(row["dose"]) for row in series_rows}):
+                    dose_rows = [
+                        row for row in series_rows if float(row["dose"]) == dose
+                    ]
+                    fraction = fractions[dose]
+                    x = x0 + fraction * plot_width
+                    draw_values = [float(row[metric]) for row in dose_rows]
+                    mean_value = float(np.mean(draw_values))
+                    mean_y = y0 + (1 - (mean_value - y_min) / (y_max - y_min)) * plot_height
+                    mean_points.append((x, mean_y))
+                    for row in dose_rows:
+                        value = float(row[metric])
+                        draw_y = y0 + (1 - (value - y_min) / (y_max - y_min)) * plot_height
+                        lower = row[f"{metric}_ci_lower"]
+                        upper = row[f"{metric}_ci_upper"]
+                        replicate = int(row["donor_replicate"])
+                        x_offset = (
+                            0.0
+                            if donor_replicates == 1
+                            else 8.0
+                            * (replicate / (donor_replicates - 1) - 0.5)
+                        )
+                        draw_x = x + x_offset
+                        if lower is not None and upper is not None:
+                            lower_y = y0 + (
+                                1 - (float(upper) - y_min) / (y_max - y_min)
+                            ) * plot_height
+                            upper_y = y0 + (
+                                1 - (float(lower) - y_min) / (y_max - y_min)
+                            ) * plot_height
+                            parts.append(
+                                f'<line x1="{draw_x:.1f}" y1="{lower_y:.1f}" '
+                                f'x2="{draw_x:.1f}" y2="{upper_y:.1f}" '
+                                f'stroke="{color}" stroke-opacity="0.5"/>'
+                            )
+                        parts.append(
+                            f'<circle cx="{draw_x:.1f}" cy="{draw_y:.1f}" r="2" '
+                            f'fill="{color}" fill-opacity="0.5"/>'
+                        )
+                point_list = " ".join(
+                    f"{x:.1f},{y:.1f}" for x, y in mean_points
+                )
+                parts.append(
+                    f'<polyline points="{point_list}" fill="none" stroke="{color}" '
+                    f'stroke-width="2"{dash}/>'
+                )
+
+    for index, key in enumerate(series_keys):
+        column, row_index = index % 3, index // 3
+        x, y = 55 + column * 445, legend_y + row_index * 22
+        color = palette[index % len(palette)]
+        dash = ' stroke-dasharray="6 4"' if key[1] == "morphology-matched" else ""
+        parts.append(
+            f'<line x1="{x}" y1="{y - 4}" x2="{x + 25}" y2="{y - 4}" '
+            f'stroke="{color}" stroke-width="2"{dash}/>'
+        )
+        label = f"{key[0]} · {key[1]} · donor H{key[2]}"
+        parts.append(
+            f'<text x="{x + 32}" y="{y}" font-family="sans-serif" font-size="10">'
+            f'{html.escape(label)}</text>'
+        )
+    parts.extend(
+        [
+            (
+                f'<text x="705" y="{height - 14}" text-anchor="middle" '
+                'font-family="sans-serif" font-size="10">Ideal calibration-in-the-large is 0; '
+                'ideal slope is 1. Whiskers are conditional on each donor draw. '
+                'Random donors are solid; occupancy-matched donors are dashed.</text>'
+            ),
+            "</svg>",
+        ]
+    )
+    path.write_text("\n".join(parts) + "\n")
+
+
+def run_calibration_from_predictions(
+    predictions_path: Path,
+    output_dir: Path,
+    split_names: tuple[str, ...] = ("validation",),
+    models: list[str] | None = None,
+    bootstrap_replicates: int = 500,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Summarize saved dose-response predictions without loading models or images."""
+    if not predictions_path.is_file():
+        raise FileNotFoundError(f"Predictions CSV does not exist: {predictions_path}")
+    if output_dir.exists():
+        raise FileExistsError(f"Refusing to overwrite an existing output directory: {output_dir}")
+    if not split_names or any(name not in ("validation", "test") for name in split_names):
+        raise ValueError("Evaluation splits must be validation, test, or both.")
+    if len(set(split_names)) != len(split_names):
+        raise ValueError("Evaluation splits must not contain duplicates.")
+    if bootstrap_replicates < 1 or seed < 0:
+        raise ValueError("Bootstrap replicate count must be positive and seed non-negative.")
+    if models is not None and (not models or len(set(models)) != len(models)):
+        raise ValueError("Model filters must be non-empty and must not contain duplicates.")
+
+    grouped: dict[tuple[str, str, str, str, str, float, float], list[dict[str, str]]] = (
+        defaultdict(list)
+    )
+    with predictions_path.open(newline="") as input_file:
+        reader = csv.DictReader(input_file)
+        if reader.fieldnames is None or not set(PREDICTION_FIELDS).issubset(
+            reader.fieldnames
+        ):
+            raise ValueError(
+                f"Predictions CSV is missing required columns: {predictions_path}"
+            )
+        for row in reader:
+            split_name = row["split"]
+            if split_name not in split_names or (
+                models is not None and row["model"] not in models
+            ):
+                continue
+            key = (
+                row["model"],
+                split_name,
+                row["donor_mode"],
+                row["donor_hospital"],
+                row["donor_replicate"],
+                float(row["dose"]),
+                float(row["actual_context_fraction"]),
+            )
+            grouped[key].append(row)
+    if not grouped:
+        raise ValueError("No prediction rows matched the requested splits and models.")
+
+    output_dir.mkdir(parents=True)
+    calibration_rows: list[dict[str, Any]] = []
+    reliability_rows: list[dict[str, Any]] = []
+    reference_by_split: dict[str, tuple[np.ndarray, ...]] = {}
+    bootstrap_by_split: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    sample_count_by_split: dict[str, int] = {}
+    for key, rows in grouped.items():
+        model, split_name, mode, donor_hospital_text, donor_replicate_text, dose, fraction = key
+        ordered = sorted(rows, key=lambda row: int(row["sample_id"]))
+        samples = np.asarray([int(row["sample_id"]) for row in ordered], dtype=np.int64)
+        labels = np.asarray([int(row["label"]) for row in ordered], dtype=np.int64)
+        hospitals = np.asarray(
+            [int(row["hospital_id"]) for row in ordered], dtype=np.int64
+        )
+        slides = np.asarray([int(row["slide_id"]) for row in ordered], dtype=np.int64)
+        probabilities = np.asarray(
+            [float(row["probability"]) for row in ordered], dtype=np.float64
+        )
+        if np.unique(samples).size != samples.size:
+            raise ValueError(f"Duplicate sample IDs in calibration condition {key}.")
+        alignment = (samples, labels, hospitals, slides)
+        if split_name in reference_by_split:
+            if any(
+                not np.array_equal(reference, observed)
+                for reference, observed in zip(
+                    reference_by_split[split_name],
+                    alignment,
+                    strict=True,
+                )
+            ):
+                raise ValueError(
+                    f"Prediction rows are not sample/label/hospital/slide aligned "
+                    f"within {split_name}: {key}."
+                )
+        else:
+            reference_by_split[split_name] = alignment
+            bootstrap_by_split[split_name] = _slide_bootstrap_weights(
+                slides,
+                bootstrap_replicates,
+                seed + {"validation": 0, "test": 1_000_003}[split_name],
+            )
+            sample_count_by_split[split_name] = len(labels)
+
+        predictions = _Predictions(
+            labels=labels,
+            hospitals=hospitals,
+            slides=slides,
+            samples=samples,
+            probabilities=probabilities,
+        )
+        slide_values, slide_weights = bootstrap_by_split[split_name]
+        calibration = calibration_metrics(labels, probabilities)
+        intervals = _bootstrap_calibration_intervals(
+            labels,
+            probabilities,
+            slides,
+            slide_values,
+            slide_weights,
+        )
+        donor_hospital = (
+            int(donor_hospital_text) if donor_hospital_text else None
+        )
+        donor_replicate = (
+            int(donor_replicate_text) if donor_replicate_text else None
+        )
+        record = {
+            "model": model,
+            "split": split_name,
+            "donor_mode": mode,
+            "donor_hospital": "" if donor_hospital is None else donor_hospital,
+            "donor_replicate": (
+                "" if donor_replicate is None else donor_replicate
+            ),
+            "dose": dose,
+            "actual_context_fraction": fraction,
+            "count": len(labels),
+            "positive_rate": float(labels.mean()),
+            **calibration,
+            **{
+                field: value
+                for field, value in intervals.items()
+                if field.startswith(
+                    ("calibration_in_the_large_", "calibration_slope_")
+                )
+            },
+        }
+        calibration_rows.append(record)
+        reliability_rows.extend(
+            _reliability_bin_rows(
+                model,
+                split_name,
+                mode,
+                donor_hospital,
+                dose,
+                fraction,
+                predictions,
+                donor_replicate,
+                slide_values,
+                slide_weights,
+            )
+        )
+
+    with (output_dir / "calibration_metrics.csv").open("w", newline="") as output_file:
+        writer = csv.DictWriter(output_file, fieldnames=CALIBRATION_FIELDS)
+        writer.writeheader()
+        writer.writerows(calibration_rows)
+    with (output_dir / "reliability_bins.csv").open("w", newline="") as output_file:
+        writer = csv.DictWriter(output_file, fieldnames=RELIABILITY_FIELDS)
+        writer.writeheader()
+        writer.writerows(reliability_rows)
+    _write_calibration_dose_response_svg(
+        calibration_rows,
+        output_dir / "dose-response-calibration.svg",
+        1,
+    )
+    metadata = {
+        "predictions_csv": str(predictions_path),
+        "output_dir": str(output_dir),
+        "models": sorted({row["model"] for row in calibration_rows}),
+        "evaluated_splits": list(split_names),
+        "selected_splits": sorted(reference_by_split),
+        "sample_count": sample_count_by_split,
+        "bootstrap_replicates": bootstrap_replicates,
+        "bootstrap_seed": seed,
+        "bootstrap_unit": (
+            "whole held-out slides sampled with replacement; identical slide "
+            "resamples are used across all included conditions within each split"
+        ),
+        "training_or_model_inference": False,
+        "outputs": [
+            "calibration_metrics.csv",
+            "reliability_bins.csv",
+            "dose-response-calibration.svg",
+        ],
+    }
+    (output_dir / "run_metadata.json").write_text(
+        json.dumps(metadata, indent=2, sort_keys=True) + "\n"
+    )
+    return metadata
+
+
+def calibration_main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Summarize calibration from saved context dose-response predictions."
+    )
+    parser.add_argument("--predictions-csv", type=Path, required=True)
+    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument(
+        "--models",
+        nargs="+",
+        help="Optional model variants to include; defaults to all in the predictions file.",
+    )
+    parser.add_argument(
+        "--splits",
+        nargs="+",
+        choices=("validation", "test"),
+        default=["validation"],
+    )
+    parser.add_argument("--bootstrap-replicates", type=int, default=500)
+    parser.add_argument("--seed", type=int, default=42)
+    args = parser.parse_args()
+    metadata = run_calibration_from_predictions(
+        args.predictions_csv,
+        args.output_dir,
+        split_names=tuple(args.splits),
+        models=args.models,
+        bootstrap_replicates=args.bootstrap_replicates,
+        seed=args.seed,
+    )
+    print(f"Calibration summary saved to {args.output_dir}")
+    print(f"Models: {', '.join(metadata['models'])}")
+    print(f"Splits: {', '.join(metadata['selected_splits'])}")
+
+
 def run_dose_response(
     data_dir: Path,
     run_dir: Path,
@@ -838,6 +1509,7 @@ def run_dose_response(
     }
     output_dir.mkdir(parents=True)
     metric_rows: list[dict[str, Any]] = []
+    reliability_rows: list[dict[str, Any]] = []
     predictions_file = (output_dir / "predictions.csv").open("w", newline="")
     prediction_writer = csv.DictWriter(predictions_file, fieldnames=PREDICTION_FIELDS)
     prediction_writer.writeheader()
@@ -890,6 +1562,20 @@ def run_dose_response(
                         0.0,
                         original,
                         None,
+                        None,
+                        slide_values,
+                        slide_weights,
+                    )
+                )
+                reliability_rows.extend(
+                    _reliability_bin_rows(
+                        variant,
+                        split_name,
+                        "original",
+                        None,
+                        0.0,
+                        0.0,
+                        original,
                         None,
                         slide_values,
                         slide_weights,
@@ -972,6 +1658,20 @@ def run_dose_response(
                                         slide_weights,
                                     )
                                 )
+                                reliability_rows.extend(
+                                    _reliability_bin_rows(
+                                        variant,
+                                        split_name,
+                                        mode,
+                                        donor_hospital,
+                                        dose,
+                                        actual_fraction,
+                                        counterfactual,
+                                        donor_replicate,
+                                        slide_values,
+                                        slide_weights,
+                                    )
+                                )
                                 prediction_writer.writerows(
                                     _prediction_rows(
                                         variant,
@@ -994,6 +1694,10 @@ def run_dose_response(
         writer = csv.DictWriter(output_file, fieldnames=METRIC_FIELDS)
         writer.writeheader()
         writer.writerows(metric_rows)
+    with (output_dir / "reliability_bins.csv").open("w", newline="") as output_file:
+        writer = csv.DictWriter(output_file, fieldnames=RELIABILITY_FIELDS)
+        writer.writeheader()
+        writer.writerows(reliability_rows)
     donor_summary = _donor_sensitivity_rows(metric_rows)
     with (output_dir / "donor_sensitivity.csv").open("w", newline="") as output_file:
         writer = csv.DictWriter(output_file, fieldnames=DONOR_SENSITIVITY_FIELDS)
@@ -1002,6 +1706,11 @@ def run_dose_response(
     _write_dose_response_svg(
         metric_rows,
         output_dir / "dose-response-auroc.svg",
+        donor_replicates,
+    )
+    _write_calibration_dose_response_svg(
+        metric_rows,
+        output_dir / "dose-response-calibration.svg",
         donor_replicates,
     )
     metadata = {
@@ -1044,7 +1753,15 @@ def run_dose_response(
             "split seed + mode index * 10007 + donor hospital * 101 + "
             "donor replicate * 1000033"
         ),
-        "metrics": "AUROC, AUPRC, Brier score, same-patch probability change, feature cosine distance",
+        "metrics": (
+            "AUROC, AUPRC, Brier score, calibration-in-the-large, calibration slope, "
+            "same-patch probability change, feature cosine distance"
+        ),
+        "reliability_bins": {
+            "count": RELIABILITY_BIN_COUNT,
+            "edges": "fixed equal-width bins over [0, 1], with probability 1 included in the final bin",
+            "intervals": "paired 95% slide-cluster bootstrap intervals for mean probability and observed rate",
+        },
         "bootstrap_replicates": bootstrap_replicates,
         "bootstrap_seed_by_split": {
             split_name: analysis_seed

@@ -131,6 +131,15 @@ records donor sample and slide IDs so the selections are auditable. The
 dose-response plot uses the mean AUROC across draws as its line, with each
 draw's estimate and conditional slide-bootstrap interval shown separately.
 
+The completed validation-only calibration summary uses saved predictions from
+all 22 official conditions. Under full context replacement, SimCLR-frozen's
+mean fixed-bin calibration error across six donor conditions increased from
+0.146 to 0.322, while cross-hospital-frozen remained near 0.126 to 0.125.
+Calibration slopes averaged 0.12 and 0.79, respectively (ideal slope 1).
+These descriptive results and their slide-bootstrap limitations are recorded
+in the [experiment log](./EXPERIMENTS.md); they do not establish generalization
+across training seeds or hospitals.
+
 #### Completed exploratory pilot
 
 The first post-hoc GPU run used training seed 43, training hospitals 0, 1, and

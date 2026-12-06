@@ -7,6 +7,28 @@ across training seeds or a population of hospitals.
 
 ## Experiments run
 
+- **Calibration under context replacement, official validation, seed 42** —
+  run `calibration-dose-response-official-all-22-validation-seed42-20261206-cpu`;
+  local CPU summary of the existing all-22-condition official dose-response
+  `predictions.csv`. Uses 512 aligned validation patches per model, fixed
+  10-bin reliability summaries, and 500 paired whole-slide bootstrap
+  replicates (seed 42). Validation hospital 1; training hospitals 0/3/4.
+  Reads saved predictions only: no model training, image loading, or inference.
+  Output:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-resub-b200-20261122-5h/calibration-dose-response-official-all-22-validation-seed42-20261206-cpu/`.
+  - **Status:** completed locally on CPU. The output contains 682
+    model/condition calibration rows and 6,820 reliability-bin rows; all 500
+    slide-bootstrap replicates were valid for both calibration parameters.
+    For SimCLR frozen, mean ten-bin absolute calibration error across the six
+    full-context donor conditions rose from 0.146 at 0% replacement to 0.322
+    at 100%; cross-hospital frozen stayed near 0.126 and 0.125. Calibration
+    slope at 100% averaged 0.12 for SimCLR frozen and 0.79 for cross-hospital
+    frozen (ideal slope 1). These donor-condition averages are descriptive;
+    ECE has no interval in this analysis. The slide-bootstrap intervals are
+    conditional on this one training seed and validation hospital and do not
+    estimate seed or hospital-population uncertainty. Files:
+    `calibration_metrics.csv`, `reliability_bins.csv`,
+    `dose-response-calibration.svg`, and `run_metadata.json`.
 - **Slide-level context-response heterogeneity, seed 42** — run
   `slide-influence-context-response-official-seed42-20261206-cpu`; local CPU
   analysis, no Slurm job ID. Uses the completed official seed-42 run
