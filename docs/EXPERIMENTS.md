@@ -7,6 +7,23 @@ across training seeds or a population of hospitals.
 
 ## Experiments run
 
+- **Official-split cue reliance, training seed 42** — Slurm job 16113044
+  completed on `cs2` using one H100 GPU. It evaluated 512 deterministic
+  validation patches from hospital 1 (10 slides) with four frozen
+  SimCLR/cross-hospital models under original, center-only, and context-only
+  views. Inference only; no training or test evaluation. All 500 paired
+  slide-bootstrap replicates were valid. Output:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/cue-reliance-official-seed42-20261206-512/`.
+  - **Plain-language result:** AUROC ranges from 0.5 (chance-level ranking)
+    to 1 (perfect ranking). Ordinary SimCLR scored 0.900 on original images,
+    0.702 center-only, and 0.858 context-only. Cross-hospital SimCLR scored
+    0.821, 0.819, and 0.283, respectively. Context alone remained predictive
+    for ordinary SimCLR; cross-hospital SimCLR performed similarly on original
+    and center-only views, but poorly on context-only views. This is consistent
+    with reduced context sensitivity, not proof of causality or broad
+    generalization: these are perturbations on one seed and one validation
+    hospital.
+
 - **Matched cue-mask/context-swap intervention audit, seed 42** — Slurm job
   16113039 completed on `cs2` using one H100 GPU. It evaluated 512 official
   validation patches (hospital 1) with four frozen SimCLR/cross-hospital
