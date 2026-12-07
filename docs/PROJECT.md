@@ -95,6 +95,33 @@ sensitivity and hospital information in the representation; it does not by
 itself prove causality. Report the method for estimating this alignment and
 include a random-direction baseline.
 
+#### Completed diagnostic: layer-wise representation probes
+
+The training-only probe analysis extracted ResNet-18 stage features and
+intermediate I-JEPA/ViT features from ten official seed-42 classifiers. It fit
+hospital and tumor logistic probes using a fixed slide-group holdout: 24
+training slides for probe fitting and six held-out training slides for
+evaluation, with 512 sampled patches per training hospital. It did not use
+validation or test examples.
+
+At the final ResNet layer, hospital macro-AUROC / tumor AUROC was 0.898 / 1.000
+for SimCLR, 0.804 / 1.000 for cross-hospital context swapping, and 0.788 /
+0.998 for hospital-diverse context swapping. Hospital information remained
+readable in early stages: stem and layer-1 hospital AUROC ranged from 0.947 to
+0.987 across these ResNet conditions. For the frozen hospital-projected
+checkpoints, final-layer hospital AUROC was 0.901 for SimCLR and 0.802 for
+cross-hospital pretraining, similar to the corresponding unprojected
+checkpoints (0.898 and 0.804); tumor-probe AUROC was lower at 0.858 and 0.756.
+Thus, this probe split did not show a reduction in hospital predictability
+from projection, and the tumor-signal decrease should not be read as evidence
+of successful hospital removal.
+
+These are descriptive probes on one training seed and one slide split within
+the seen training hospitals. They are not validation/test performance,
+confidence intervals, evidence of unseen-hospital generalization, or proof
+that hospital information is entirely removed. Full metrics and the held-out
+sample manifest are in the [experiment record](./EXPERIMENTS.md).
+
 ### Primary extension: hospital-conditioned context dose-response
 
 The post-hoc `context_swap.dose_response` analysis now varies the fraction of

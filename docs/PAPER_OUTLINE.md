@@ -79,9 +79,9 @@ hospital-population estimate.
 ### 3.4 Secondary outcomes and diagnostics
 
 Report AUROC, AUPRC, Brier score, reliability diagrams, context sensitivity,
-hospital-probe accuracy, feature-displacement alignment, variance removed by
-projection, and the morphology-donor audit. Distinguish performance outcomes
-from mechanism and data-quality diagnostics.
+layer-wise hospital and tumor probes, feature-displacement alignment,
+variance removed by projection, and the morphology-donor audit. Distinguish
+performance outcomes from mechanism and data-quality diagnostics.
 
 ## 4. Experimental results
 
@@ -94,6 +94,28 @@ Fill from completed result artifacts; retain all seeds and conditions.
 | Cross-hospital, frozen head | — | — | — | — | — |
 | SimCLR + hospital projection | — | — | — | — | — |
 | Cross-hospital + hospital projection | — | — | — | — | — |
+
+### Training-only layer-wise representation probes
+
+The probe analysis used 512 sampled patches per training hospital and held out
+complete slides: 1,149 patches from 24 slides for probe fitting and 387 patches
+from six slides for probe evaluation. All 116 logistic probes converged. At
+the final ResNet layer, hospital macro-AUROC / tumor AUROC was 0.898 / 1.000
+for SimCLR, 0.804 / 1.000 for cross-hospital context swapping, and 0.788 /
+0.998 for hospital-diverse context swapping. Stem and layer-1 hospital AUROC
+remained high (0.947–0.987) across these ResNet conditions.
+
+The hospital-projected SimCLR and cross-hospital models had final-layer
+hospital macro-AUROC of 0.901 and 0.802, respectively, similar to their
+unprojected counterparts (0.898 and 0.804). Tumor-probe AUROC for the
+projected models was lower at 0.858 and 0.756. This single probe split did not
+show reduced hospital predictability from projection; the tumor-signal drop
+is not evidence that hospital information was successfully removed. These
+are descriptive estimates from one seed and one slide holdout within
+hospitals 0/3/4; they are not results on validation hospital 1 or test
+hospital 2 and do not estimate generalization to new hospitals. See the
+[experiment record](./EXPERIMENTS.md) for all layers, conditions, and
+limitations.
 
 ### Exploratory context dose-response pilot
 

@@ -33,6 +33,7 @@ context-swap-projection-frontier = "context_swap.projection_frontier:main"
 context-swap-context-projection = "context_swap.context_projection:main"
 context-swap-fold-comparison = "context_swap.fold_comparison:main"
 context-swap-slide-influence = "context_swap.slide_influence:main"
+context-swap-representation-probes = "context_swap.representation_probes:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

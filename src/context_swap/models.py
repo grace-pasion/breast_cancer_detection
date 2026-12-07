@@ -426,7 +426,15 @@ class BinaryClassifier(nn.Module):
 def load_binary_classifier_checkpoint(checkpoint: Mapping[str, Any]) -> BinaryClassifier:
     state = checkpoint["state_dict"]
     direction_scale = checkpoint.get("hospital_direction_scale")
+    variant = checkpoint.get("variant")
+    encoder = (
+        IJEPAEncoder()
+        if variant in ("ijepa", "vit-baseline")
+        or (isinstance(variant, str) and variant.startswith("ijepa-"))
+        else None
+    )
     model = BinaryClassifier(
+        encoder=encoder,
         hospital_direction=state.get("hospital_direction"),
         hospital_direction_scale=(
             direction_scale if direction_scale is not None else -1.0

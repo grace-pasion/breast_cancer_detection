@@ -753,6 +753,36 @@ with risk-coverage estimates and slide-bootstrap intervals,
 `risk-coverage.svg`, and `run_metadata.json` with the metric definitions,
 input run, and uncertainty limitations.
 
+## Layer-wise training-only representation probes
+
+This inference-only diagnostic compares hospital information and tumor-label
+signal across ResNet-18 stages or sampled I-JEPA transformer blocks. It samples
+up to 512 training patches per hospital by default, extracts features from the
+official training split only, and fits lightweight logistic probes. Probe
+training and evaluation partitions hold out complete `(hospital, slide)` groups;
+the same deterministic split is used for every checkpoint. The output is a
+descriptive single split, not uncertainty across training seeds or hospitals.
+Validation and test examples are never accessed.
+
+```bash
+context-swap-representation-probes \
+  --data-dir /home/gpasion0/nobackup/archive/context-swap/data \
+  --output-dir /path/to/new-representation-probes \
+  --checkpoint simclr=/path/to/simclr-classifier.pt \
+  --checkpoint cross-hospital=/path/to/cross-hospital-classifier.pt \
+  --max-samples-per-hospital 512 \
+  --device cpu
+```
+
+Each checkpoint argument is `MODEL_NAME=PATH`; include one or more trained
+classifier checkpoints. The output directory must be new. Outputs are
+`layer_probe_metrics.csv` (hospital and tumor balanced accuracy and ROC AUC by
+layer, including probe convergence and iteration counts),
+`sample_manifest.csv` (selected sample and slide assignments), and
+`run_metadata.json` (checkpoint provenance, split, and limitations). The
+analysis uses no classifier or encoder training; only the CPU logistic probes
+are fitted.
+
 ## Tests and checks
 
 Run the unit and CPU integration tests and check Python lint:

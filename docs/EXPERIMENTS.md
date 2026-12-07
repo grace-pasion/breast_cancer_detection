@@ -7,6 +7,45 @@ across training seeds or a population of hospitals.
 
 ## Experiments run
 
+- **Layer-wise training-only representation probes, seed 42** — local Tesla
+  T4 attempt; no Slurm job ID. It failed before feature extraction because the
+  local CUDA driver returned `CUDA_ERROR_DEVICE_UNAVAILABLE`. No analysis
+  artifacts were created.
+- **Layer-wise training-only representation probes, initial Slurm run, seed
+  42** — job 16136419 on `cs3` (one B200 GPU, 4 CPUs, 24 GiB), run
+  `layerwise-representation-probes-official-seed42-20261206-cs3`. It evaluated
+  ten official seed-42 classifiers: baseline, SimCLR, same-hospital,
+  cross-hospital, hospital-diverse, morphology-matched, SimCLR
+  hospital-projected, cross-hospital hospital-projected, I-JEPA, and ViT
+  baseline. The official training split only (hospitals 0/3/4) was sampled at
+  up to 512 patches per hospital. Probe fitting used 1,149 patches from 24
+  slides; the held-out probe partition contained 387 patches from six slides.
+  The split held out complete `(hospital, slide)` groups. No validation or test
+  examples were evaluated and no model was trained. The run completed in
+  6:43, but one logistic probe warned that it reached its 500-iteration limit;
+  its results are superseded by the convergence-checked rerun below. Output:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/layerwise-representation-probes-official-seed42-20261206-cs3/`.
+- **Layer-wise training-only representation probes, convergence-checked
+  rerun, seed 42** — job 16136621 on `cs3` (one B200 GPU, 4 CPUs, 24 GiB),
+  run `layerwise-representation-probes-official-seed42-20261206-cs3-converged`.
+  It repeats the same ten checkpoints, official training split, sample cap,
+  seed, and slide-group holdout, with a 2,000-iteration probe limit and
+  per-result convergence tracking. Completed successfully in 54 seconds:
+  all 116 layer/task probes converged (maximum observed 500 iterations).
+  Final-layer hospital macro-AUROC / tumor AUROC was 0.898 / 1.000 for
+  SimCLR, 0.804 / 1.000 for cross-hospital, and 0.788 / 0.998 for
+  hospital-diverse. The hospital-projected SimCLR and cross-hospital models
+  scored 0.901 / 0.858 and 0.802 / 0.756, respectively; hospital AUROC was
+  similar to the corresponding unprojected checkpoints (0.898 and 0.804), so
+  this split did not show reduced hospital predictability from projection.
+  Stem and layer-1 hospital AUROC ranged from 0.947 to 0.987 across those
+  ResNet context conditions. These are descriptive probes on held-out slides
+  from the seen training hospitals; they do not measure performance on the
+  WILDS validation/test hospitals or estimate seed/hospital-population
+  uncertainty. The CSV's `test_samples`
+  refers to the held-out probe partition, not Camelyon17's test split. Output:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/layerwise-representation-probes-official-seed42-20261206-cs3-converged/`.
+
 - **Official-split cue reliance, training seed 42** — Slurm job 16113044
   completed on `cs2` using one H100 GPU. It evaluated 512 deterministic
   validation patches from hospital 1 (10 slides) with four frozen
