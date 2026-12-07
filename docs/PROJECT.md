@@ -52,6 +52,20 @@ training-donor contexts. The analysis report also includes a training-only
 morphology-donor audit and slide-cluster bootstrap intervals. See the
 [README](../README.md) for run details and implementation constraints.
 
+### Completed diagnostic: validation-to-test calibration transfer
+
+For each of 18 official seed-42 conditions, one positive temperature was fit
+by validation-hospital NLL and frozen before test predictions were loaded.
+Validation hospital 1 and test hospital 2 each contributed 10 slides, with
+50% positive prevalence in each split. Temperature scaling changes confidence
+but has no intercept, so it cannot correct a pure prevalence shift. Test
+Brier, NLL, and ECE point estimates improved in all conditions; paired
+slide-bootstrap intervals excluded zero for 12, 9, and 6 conditions,
+respectively. AUROC and AUPRC were unchanged. This is a descriptive result for
+this hospital pair and seed, with intervals conditional on the fitted
+validation temperatures; it does not establish transfer to hospitals
+broadly. Full outputs and limitations are in the [experiment record](./EXPERIMENTS.md).
+
 ## Proposed additions
 
 ### Primary extension: test whether the two interventions interact

@@ -7,6 +7,26 @@ across training seeds or a population of hospitals.
 
 ## Experiments run
 
+- **Validation-to-test calibration transfer, official seed 42** — completed
+  local CPU analysis (no Slurm job ID) on all 18 completed conditions in
+  `context-swap-resub-b200-20261122-5h`. A positive temperature per condition
+  was fitted by minimizing NLL on validation hospital 1 only, then frozen
+  before test hospital 2 predictions were loaded. No model training. The
+  analysis used 34,904 validation patches across 10 slides and 85,054 test
+  patches across 10 slides; positive prevalence was 0.5 in both splits.
+  Temperatures ranged from 1.752 to 2.832. Temperature scaling changes logit
+  scale but not intercept, so it cannot correct a pure prevalence shift; this
+  run had equal observed prevalence in the two splits. All 500 paired
+  slide-bootstrap replicates were valid for every reported metric. Point
+  estimates for Brier, NLL, and ECE improved in all 18 conditions; their 95%
+  paired intervals excluded zero for 12, 9, and 6 conditions, respectively.
+  AUROC and AUPRC were unchanged for every condition. These estimates are
+  conditional on the fitted validation temperatures and describe this one
+  hospital pair only; they do not establish calibration transfer across
+  hospitals broadly.
+  Output:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-resub-b200-20261122-5h/validation-to-test-calibration-transfer-official-seed42-20261206-cpu/`.
+
 - **Layer-wise training-only representation probes, seed 42** — local Tesla
   T4 attempt; no Slurm job ID. It failed before feature extraction because the
   local CUDA driver returned `CUDA_ERROR_DEVICE_UNAVAILABLE`. No analysis

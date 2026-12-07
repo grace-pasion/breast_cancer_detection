@@ -783,6 +783,45 @@ layer, including probe convergence and iteration counts),
 analysis uses no classifier or encoder training; only the CPU logistic probes
 are fitted.
 
+## Validation-to-test calibration transfer
+
+This analysis asks whether calibration learned from the held-out validation
+hospital carries over to the held-out test hospital. For every condition in a
+completed run, it fits one positive temperature by minimizing binary
+negative log-likelihood on validation probabilities and labels, then freezes
+that temperature before loading test predictions. Temperature scaling is
+strictly monotonic, so AUROC and AUPRC must remain unchanged; the analysis
+checks this. Test calibration is reported with Brier score, negative
+log-likelihood, and 10-bin expected calibration error (ECE), alongside
+AUROC/AUPRC. This one-parameter calibrator changes confidence but has no
+intercept, so it cannot correct a pure class-prevalence shift.
+
+```bash
+context-swap-calibration-transfer \
+  --run-dir /path/to/official-run \
+  --output-dir /path/to/new-calibration-transfer \
+  --bootstrap-replicates 500 \
+  --seed 42
+```
+
+The output directory must be new. `calibration_transfer_metrics.csv` reports
+raw and validation-calibrated test metrics, their paired differences, and
+95% slide-cluster bootstrap intervals; `validation_calibrators.csv` records
+the fitted temperatures and validation fit details; `test_reliability_bins.csv`
+contains raw and calibrated test reliability data; and `run_metadata.json`
+records the protocol and limitations. Bootstrap resampling keeps each test
+slide together and reuses the same resampled slides for raw/calibrated
+comparisons. Intervals are conditional on each validation-fitted temperature
+and describe this validation/test hospital pair only, not hospitals broadly.
+Test labels are not used to fit the calibrators or select a method.
+
+On the official seed-42 run, test Brier, NLL, and ECE point estimates improved
+in all 18 conditions; paired 95% intervals excluded zero in 12, 9, and 6
+conditions, respectively. AUROC and AUPRC were unchanged. Validation and test
+each covered 10 slides with 50% positive prevalence. This is evidence for this
+hospital-1-to-hospital-2 transfer only, not a claim about hospitals generally;
+full results and limits are in [`docs/EXPERIMENTS.md`](./docs/EXPERIMENTS.md).
+
 ## Tests and checks
 
 Run the unit and CPU integration tests and check Python lint:

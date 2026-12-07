@@ -83,6 +83,16 @@ layer-wise hospital and tumor probes, feature-displacement alignment,
 variance removed by projection, and the morphology-donor audit. Distinguish
 performance outcomes from mechanism and data-quality diagnostics.
 
+For the validation-to-test calibration-transfer diagnostic, fit one positive
+temperature per condition by minimizing validation negative log-likelihood,
+then freeze it before evaluating test predictions. Report test AUROC/AUPRC
+alongside Brier score, negative log-likelihood, and 10-bin expected
+calibration error for raw and calibrated probabilities. Use paired
+test-slide-cluster bootstrap intervals for each metric and the paired
+calibrated-minus-raw difference. These intervals are conditional on the
+fitted validation calibrator and describe only the selected validation/test
+hospital pair.
+
 ## 4. Experimental results
 
 Fill from completed result artifacts; retain all seeds and conditions.
@@ -116,6 +126,25 @@ hospitals 0/3/4; they are not results on validation hospital 1 or test
 hospital 2 and do not estimate generalization to new hospitals. See the
 [experiment record](./EXPERIMENTS.md) for all layers, conditions, and
 limitations.
+
+### Validation-to-test calibration transfer
+
+On the official seed-42 run, a positive temperature was fitted on validation
+hospital 1 and frozen before evaluating test hospital 2. Validation covered
+34,904 patches across 10 slides and test covered 85,054 patches across 10
+slides; positive prevalence was 0.5 in both. Across all 18 conditions, point
+estimates for test Brier, negative log-likelihood, and ECE improved, while
+AUROC and AUPRC remained unchanged. Paired 95% slide-bootstrap intervals for
+the calibration-metric differences excluded zero in 12/18, 9/18, and 6/18
+conditions, respectively. For example, SimCLR Brier score changed from 0.247
+to 0.209 and cross-hospital Brier from 0.398 to 0.355.
+
+Temperature scaling adjusts confidence but has no intercept; it cannot correct
+a pure prevalence shift. These intervals are conditional on the
+validation-fitted temperature and capture test-slide sampling only. This
+single seed and hospital-1-to-hospital-2 comparison is not evidence of
+calibration transfer to hospitals broadly. See the
+[experiment record](./EXPERIMENTS.md) for full metrics and protocol.
 
 ### Exploratory context dose-response pilot
 
