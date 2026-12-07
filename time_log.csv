@@ -6,3 +6,4 @@ Date,Hours,Activity
 12/1,3,"Compiled experiments, restarted failed I-JEPA work, and considered next direction."
 12/3,3,"Designed follow-up experiments; added directional context-bias, projection-strength frontier, and seam-sensitivity analyses; organized research docs and documented, pinned I-JEPA recovery provenance."
 12/4,2,"Implemented and tested fold-wise interaction analysis; ran validation comparison and documented missing conditions."
+12/6,7,"Designed the cross-hospital analysis layout; implemented and ran slide-held-out representation probes and validation-to-test calibration transfer; documented results and limitations."
