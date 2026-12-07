@@ -10,6 +10,7 @@ from context_swap.context_instability import (
     _paired_patches,
     run_context_instability,
 )
+from context_swap.donor_instability_audit import run_donor_instability_audit
 from context_swap.dose_response import PREDICTION_FIELDS
 
 
@@ -18,6 +19,7 @@ def _write_predictions(
     *,
     misaligned_donor: bool = False,
     missing_donor: bool = False,
+    donor_specific: bool = False,
 ) -> None:
     labels = (0, 1, 0, 1)
     original_probabilities = (0.9, 0.9, 0.1, 0.1)
@@ -49,6 +51,14 @@ def _write_predictions(
                         continue
                     for donor_hospital in (0, 3):
                         donor_sample_id = sample_id * 100 + donor_hospital
+                        context_probability = context_probabilities[sample_id - 1]
+                        if donor_specific:
+                            donor_probabilities = (
+                                (0.1, 0.9, 0.1, 0.9)
+                                if donor_hospital == 0
+                                else original_probabilities
+                            )
+                            context_probability = donor_probabilities[sample_id - 1]
                         if (
                             misaligned_donor
                             and model == "cross-hospital"
@@ -72,7 +82,7 @@ def _write_predictions(
                                 "donor_slide_id": donor_hospital * 10,
                                 "hospital_id": source_hospital,
                                 "label": label,
-                                "probability": context_probabilities[sample_id - 1],
+                                "probability": context_probability,
                             }
                         )
 
@@ -192,3 +202,76 @@ def test_paired_contexts_reject_incomplete_donor_hospital_coverage(
 
     with pytest.raises(ValueError, match="does not have contexts"):
         _paired_patches(predictions_csv, ("validation",))
+
+
+def test_donor_instability_audit_detects_donor_specific_and_conditional_signal(
+    tmp_path: Path,
+) -> None:
+    predictions_csv = tmp_path / "predictions.csv"
+    _write_predictions(predictions_csv, donor_specific=True)
+
+    patches, _ = _paired_patches(predictions_csv, ("validation",))
+    sample_one = next(
+        patch
+        for patch in patches
+        if patch.model == "simclr" and patch.sample_id == 1
+    )
+    assert dict(sample_one.donor_instabilities) == pytest.approx({0: 0.8, 3: 0.0})
+
+    output_dir = tmp_path / "donor-audit"
+    metadata = run_donor_instability_audit(
+        predictions_csv,
+        output_dir,
+        split_names=("validation",),
+        bootstrap_replicates=12,
+        seed=7,
+    )
+    with (output_dir / "donor_instability_metrics.csv").open(
+        newline="", encoding="utf-8"
+    ) as file:
+        metrics = list(csv.DictReader(file))
+    with (output_dir / "confidence_stratified_auc.csv").open(
+        newline="", encoding="utf-8"
+    ) as file:
+        conditional = list(csv.DictReader(file))
+
+    donor_zero_aurc = next(
+        row
+        for row in metrics
+        if row["model"] == "simclr"
+        and row["split"] == "validation"
+        and row["instability_source"] == "donor_0"
+        and row["ranking"] == "instability"
+        and row["metric"] == "aurc"
+    )
+    donor_three_aurc = next(
+        row
+        for row in metrics
+        if row["model"] == "simclr"
+        and row["split"] == "validation"
+        and row["instability_source"] == "donor_3"
+        and row["ranking"] == "instability"
+        and row["metric"] == "aurc"
+    )
+    donor_zero_auc = next(
+        row
+        for row in conditional
+        if row["model"] == "simclr"
+        and row["instability_source"] == "donor_0"
+        and row["confidence_lower"] == "0.90"
+    )
+    donor_three_auc = next(
+        row
+        for row in conditional
+        if row["model"] == "simclr"
+        and row["instability_source"] == "donor_3"
+        and row["confidence_lower"] == "0.90"
+    )
+    assert float(donor_zero_aurc["estimate"]) < float(donor_three_aurc["estimate"])
+    assert float(donor_zero_auc["estimate_auc"]) == pytest.approx(1.0)
+    assert float(donor_three_auc["estimate_auc"]) == pytest.approx(0.5)
+    assert {row["status"] for row in conditional} <= {
+        "ok",
+        "insufficient_class_variation",
+    }
+    assert metadata["training_or_model_inference"] is False

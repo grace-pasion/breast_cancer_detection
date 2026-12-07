@@ -146,6 +146,24 @@ single seed and hospital-1-to-hospital-2 comparison is not evidence of
 calibration transfer to hospitals broadly. See the
 [experiment record](./EXPERIMENTS.md) for full metrics and protocol.
 
+### Donor-specific context-instability and confidence-miss audit
+
+This supplemental audit reused the official seed-42 dose-response predictions
+for 512 patches per held-out hospital. It compared confidence ranking with
+pooled and donor-hospital-specific instability rankings, and measured
+instability AUROC for errors within five fixed confidence bands. On validation
+hospital 1, every donor-specific instability-minus-confidence AURC difference
+was positive: +0.0570 to +0.0772 for SimCLR and +0.0331 to +0.0456 for
+cross-hospital (all paired slide-bootstrap intervals excluded zero). Only one
+of 40 validation confidence-band AUROC intervals excluded 0.5: SimCLR with
+donor 0 in the 0.50–0.60 band (AUC 0.690, interval [0.507, 1.000], 23 patches
+and 9 errors). This isolated, small-band result does not establish a
+consistent complementary error signal. Test estimates are descriptive only.
+The band-wise audit is exploratory, unadjusted for multiple comparisons, and
+conditional on one seed and one held-out hospital pair; see the
+[experiment record](./EXPERIMENTS.md) for the donor-level estimates and
+uncertainty details.
+
 ### Exploratory context dose-response pilot
 
 The post-hoc pilot below is separate from the main repeated-seed/fold results

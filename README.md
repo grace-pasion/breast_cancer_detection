@@ -821,6 +821,29 @@ source patches and donor selections, and validation data. It writes
 The validation ranking comparisons are the primary estimates; test results
 must not be used for model selection.
 
+For a donor-specific follow-up, the audit below checks whether pooling donor
+hospitals hides context-specific risk or whether instability adds error signal
+within fixed confidence bands:
+
+```bash
+context-swap-donor-instability-audit \
+  --predictions-csv /path/to/dose-response/predictions.csv \
+  --output-dir /path/to/new-donor-instability-audit \
+  --splits validation test \
+  --bootstrap-replicates 500 \
+  --seed 42
+```
+
+It compares per-donor and pooled instability rankings with confidence using
+paired slide-bootstrap intervals. It also reports the AUROC of instability for
+distinguishing errors within confidence bands `[0.5, 0.6)`, `[0.6, 0.7)`,
+`[0.7, 0.8)`, `[0.8, 0.9)`, and `[0.9, 1.0]`; values above 0.5 indicate that
+errors tend to have higher instability within that band. Bands without both
+correct and incorrect predictions are explicitly marked as unevaluable.
+Outputs are `donor_instability_metrics.csv`,
+`donor_instability_comparisons.csv`, `confidence_stratified_auc.csv`, and
+`run_metadata.json`. Validation is primary; test estimates are descriptive.
+
 ## Layer-wise training-only representation probes
 
 This inference-only diagnostic compares hospital information and tumor-label

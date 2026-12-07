@@ -7,6 +7,45 @@ across training seeds or a population of hospitals.
 
 ## Experiments run
 
+- **Donor-specific context-instability and confidence-miss audit, official
+  seed 42** — completed locally on CPU using the existing official-split
+  dose-response `predictions.csv` at
+  `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-resub-b200-20261122-5h/dose-response-official-all-22-conditions-seed42-20261204/predictions.csv`.
+  Compares paired SimCLR and cross-hospital predictions under full-context
+  random replacement (dose 1.0) from training donor hospitals 0/3/4. It
+  compares pooled and donor-hospital-specific instability with confidence,
+  plus instability AUC within fixed confidence bands. Validation hospital 1
+  is primary; test hospital 2 is descriptive only. Uses 500 whole-slide
+  bootstrap replicates, seed 42. No Slurm job ID. Analysis only; no model
+  training or inference. Output:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-resub-b200-20261122-5h/donor-instability-audit-official-seed42-20261207-cpu/`.
+  - **Status:** completed locally on CPU. It produced 1,008 ranking-metric
+    rows, 336 paired instability-minus-confidence rows, and 80
+    confidence-stratified AUC rows across 512 patches per model and split,
+    10 slides, and donor hospitals 0/3/4. All 500 ranking-metric bootstrap
+    replicates were valid. Conditional-AUC intervals used 495–500 valid
+    replicates in validation and 449–500 in test, depending on whether each
+    slide resample retained both errors and correct predictions in a band.
+  - **Validation result:** donor-specific instability-minus-confidence AURC
+    differences were positive for every donor. For SimCLR they were +0.0656
+    (95% slide-bootstrap interval [+0.0405, +0.1201]) for donor 0, +0.0570
+    ([+0.0383, +0.0878]) for donor 3, and +0.0772 ([+0.0502, +0.1227]) for
+    donor 4. For cross-hospital they were +0.0456 ([+0.0231, +0.1029]),
+    +0.0331 ([+0.0209, +0.0680]), and +0.0421 ([+0.0250, +0.0870]),
+    respectively. Within confidence bands, only one of 40 validation AUC
+    intervals excluded 0.5: SimCLR, donor 0, confidence 0.50–0.60, AUC 0.690
+    ([0.507, 1.000]; 23 patches, 9 errors). This isolated small-band result
+    does not establish a consistent complementary signal.
+  - **Test result:** descriptive only. Eight of 40 confidence-band intervals
+    excluded 0.5, with mixed directions across models, donor sources, and
+    bands. Test results were not used for method selection.
+  - **Limitations:** one training seed, one validation hospital, one test
+    hospital, and 512 sampled patches per held-out split. Confidence bands
+    contain uneven and sometimes small numbers of errors. Intervals describe
+    slide-sampling uncertainty conditional on selected patches and donor
+    contexts, not variation across seeds or hospitals; the band-wise checks
+    are exploratory and are not adjusted for multiple comparisons.
+
 - **Context-instability error-risk ranking, official seed 42** — completed
   locally on CPU using the existing official-split dose-response
   `predictions.csv` at

@@ -112,6 +112,7 @@ class _Patch:
     confidence: float
     instability: float
     donor_hospitals: tuple[int, ...]
+    donor_instabilities: tuple[tuple[int, float], ...]
     context_count: int
 
 
@@ -315,6 +316,22 @@ def _paired_patches(
                     abs(context.probability - source.probability)
                     for context in sample_contexts
                 ]
+                donor_instabilities = tuple(
+                    (
+                        donor_hospital,
+                        float(
+                            np.mean(
+                                [
+                                    abs(context.probability - source.probability)
+                                    for context in contexts_by_patch[
+                                        (model, hospital_id, sample_id, donor_hospital)
+                                    ]
+                                ]
+                            )
+                        ),
+                    )
+                    for donor_hospital in hospitals
+                )
                 patches.append(
                     _Patch(
                         model=model,
@@ -327,6 +344,7 @@ def _paired_patches(
                         confidence=max(source.probability, 1.0 - source.probability),
                         instability=float(np.mean(shifts)),
                         donor_hospitals=tuple(hospitals),
+                        donor_instabilities=donor_instabilities,
                         context_count=len(sample_contexts),
                     )
                 )
