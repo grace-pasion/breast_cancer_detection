@@ -1,0 +1,655 @@
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import math
+from collections import defaultdict
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from context_swap.dose_response import PREDICTION_FIELDS, _slide_bootstrap_weights
+
+MODELS = ("simclr", "cross-hospital")
+SPLITS = ("validation", "test")
+DONOR_MODES = ("random", "morphology-matched")
+OUTPUT_FIELDS = (
+    "split",
+    "split_role",
+    "donor_mode",
+    "donor_hospital",
+    "dose",
+    "actual_context_fraction",
+    "simclr_mean_abs_probability_change",
+    "simclr_ci_lower",
+    "simclr_ci_upper",
+    "cross_hospital_mean_abs_probability_change",
+    "cross_hospital_ci_lower",
+    "cross_hospital_ci_upper",
+    "cross_minus_simclr",
+    "difference_ci_lower",
+    "difference_ci_upper",
+    "valid_replicates",
+    "patch_count",
+    "slide_count",
+    "donor_replicates",
+)
+
+
+@dataclass(frozen=True)
+class _Prediction:
+    model: str
+    split: str
+    donor_mode: str
+    donor_hospital: int | None
+    donor_replicate: int | None
+    dose: float
+    actual_context_fraction: float
+    sample_id: int
+    slide_id: int
+    donor_sample_id: int | None
+    donor_slide_id: int | None
+    hospital_id: int
+    label: int
+    probability: float
+
+
+@dataclass(frozen=True)
+class _PairedShift:
+    split: str
+    donor_mode: str
+    donor_hospital: int
+    donor_replicate: int
+    dose: float
+    actual_context_fraction: float
+    sample_id: int
+    slide_id: int
+    hospital_id: int
+    simclr_change: float
+    cross_hospital_change: float
+
+
+def _read_integer(value: str, field: str, line_number: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"Invalid {field} on predictions.csv line {line_number}.") from error
+
+
+def _read_float(value: str, field: str, line_number: int) -> float:
+    try:
+        result = float(value)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"Invalid {field} on predictions.csv line {line_number}.") from error
+    if not math.isfinite(result):
+        raise ValueError(f"Non-finite {field} on predictions.csv line {line_number}.")
+    return result
+
+
+def _parse_prediction(row: dict[str, str], line_number: int) -> _Prediction:
+    model = row["model"]
+    split = row["split"]
+    mode = row["donor_mode"]
+    dose = _read_float(row["dose"], "dose", line_number)
+    fraction = _read_float(row["actual_context_fraction"], "actual_context_fraction", line_number)
+    probability = _read_float(row["probability"], "probability", line_number)
+    label = _read_integer(row["label"], "label", line_number)
+    if not 0 <= dose <= 1 or not 0 <= fraction <= 1:
+        raise ValueError(f"Dose and context fraction must be in [0, 1] on line {line_number}.")
+    if not 0 <= probability <= 1 or label not in (0, 1):
+        raise ValueError(f"Invalid label or probability on predictions.csv line {line_number}.")
+
+    original = mode == "original"
+    donor_hospital_text = row["donor_hospital"]
+    donor_replicate_text = row["donor_replicate"]
+    donor_sample_text = row["donor_sample_id"]
+    donor_slide_text = row["donor_slide_id"]
+    if original:
+        if any((donor_hospital_text, donor_replicate_text, donor_sample_text, donor_slide_text)):
+            raise ValueError(f"Original-context rows must not have donor metadata on line {line_number}.")
+        donor_hospital = donor_replicate = donor_sample_id = donor_slide_id = None
+    else:
+        if not all((donor_hospital_text, donor_replicate_text, donor_sample_text, donor_slide_text)):
+            raise ValueError(f"Counterfactual rows require donor metadata on line {line_number}.")
+        donor_hospital = _read_integer(donor_hospital_text, "donor_hospital", line_number)
+        donor_replicate = _read_integer(donor_replicate_text, "donor_replicate", line_number)
+        donor_sample_id = _read_integer(donor_sample_text, "donor_sample_id", line_number)
+        donor_slide_id = _read_integer(donor_slide_text, "donor_slide_id", line_number)
+        if mode not in DONOR_MODES or donor_replicate < 0:
+            raise ValueError(f"Unsupported donor condition on predictions.csv line {line_number}.")
+
+    return _Prediction(
+        model=model,
+        split=split,
+        donor_mode=mode,
+        donor_hospital=donor_hospital,
+        donor_replicate=donor_replicate,
+        dose=dose,
+        actual_context_fraction=fraction,
+        sample_id=_read_integer(row["sample_id"], "sample_id", line_number),
+        slide_id=_read_integer(row["slide_id"], "slide_id", line_number),
+        donor_sample_id=donor_sample_id,
+        donor_slide_id=donor_slide_id,
+        hospital_id=_read_integer(row["hospital_id"], "hospital_id", line_number),
+        label=label,
+        probability=probability,
+    )
+
+
+def _read_paired_shifts(
+    predictions_csv: Path,
+    split_names: tuple[str, ...],
+    donor_modes: tuple[str, ...],
+) -> list[_PairedShift]:
+    if not predictions_csv.is_file():
+        raise FileNotFoundError(f"Dose-response predictions do not exist: {predictions_csv}")
+    with predictions_csv.open(newline="", encoding="utf-8") as input_file:
+        reader = csv.DictReader(input_file)
+        if reader.fieldnames is None or not set(PREDICTION_FIELDS).issubset(reader.fieldnames):
+            raise ValueError(f"{predictions_csv} is missing required dose-response columns.")
+        originals: dict[tuple[str, str, int], _Prediction] = {}
+        interventions: dict[
+            tuple[str, str, str, int, int, float, int], _Prediction
+        ] = {}
+        for line_number, row in enumerate(reader, start=2):
+            if row["model"] not in MODELS or row["split"] not in split_names:
+                continue
+            prediction = _parse_prediction(row, line_number)
+            if prediction.donor_mode == "original":
+                key = (prediction.model, prediction.split, prediction.sample_id)
+                if key in originals:
+                    raise ValueError(f"Duplicate original prediction on line {line_number}.")
+                if prediction.dose != 0 or prediction.actual_context_fraction != 0:
+                    raise ValueError(f"Original predictions must have zero dose on line {line_number}.")
+                originals[key] = prediction
+                continue
+            if prediction.donor_mode not in donor_modes:
+                continue
+            if (
+                prediction.donor_hospital is None
+                or prediction.donor_replicate is None
+            ):
+                raise ValueError(f"Missing donor identity on predictions.csv line {line_number}.")
+            key = (
+                prediction.model,
+                prediction.split,
+                prediction.donor_mode,
+                prediction.donor_hospital,
+                prediction.donor_replicate,
+                prediction.dose,
+                prediction.sample_id,
+            )
+            if key in interventions:
+                raise ValueError(f"Duplicate counterfactual prediction on line {line_number}.")
+            interventions[key] = prediction
+
+    if not originals or not interventions:
+        raise ValueError("No matching original and counterfactual predictions were found.")
+    present_splits = {prediction.split for prediction in interventions.values()}
+    if "validation" not in present_splits:
+        raise ValueError("Validation predictions are required for the primary comparison.")
+    missing_splits = set(split_names) - present_splits
+    if missing_splits:
+        raise ValueError(f"Requested splits have no counterfactual predictions: {sorted(missing_splits)}")
+    present_conditions = {
+        (prediction.split, prediction.donor_mode) for prediction in interventions.values()
+    }
+    missing_conditions = {
+        (split, mode)
+        for split in split_names
+        for mode in donor_modes
+        if (split, mode) not in present_conditions
+    }
+    if missing_conditions:
+        raise ValueError(
+            f"Requested split/donor-mode conditions are missing: {sorted(missing_conditions)}"
+        )
+
+    paired: list[_PairedShift] = []
+    donor_by_source: dict[tuple[str, str, int, int, int], tuple[int, int]] = {}
+    source_samples_by_condition: dict[
+        tuple[str, str, int, int, float], set[int]
+    ] = defaultdict(set)
+    seen_keys = {
+        key[1:] for key in interventions
+    }
+    for paired_key in sorted(seen_keys):
+        simclr_key = ("simclr", *paired_key)
+        cross_key = ("cross-hospital", *paired_key)
+        simclr = interventions.get(simclr_key)
+        cross_hospital = interventions.get(cross_key)
+        if simclr is None or cross_hospital is None:
+            raise ValueError(f"Unpaired model predictions for condition {paired_key}.")
+        common_fields = (
+            "split",
+            "donor_mode",
+            "donor_hospital",
+            "donor_replicate",
+            "dose",
+            "actual_context_fraction",
+            "sample_id",
+            "slide_id",
+            "donor_sample_id",
+            "donor_slide_id",
+            "hospital_id",
+            "label",
+        )
+        for field in common_fields:
+            left = getattr(simclr, field)
+            right = getattr(cross_hospital, field)
+            equal = (
+                math.isclose(left, right, rel_tol=0.0, abs_tol=1e-12)
+                if field in ("dose", "actual_context_fraction")
+                else left == right
+            )
+            if not equal:
+                raise ValueError(
+                    f"Model predictions are not paired by {field} for condition {paired_key}."
+                )
+        simclr_original = originals.get(("simclr", simclr.split, simclr.sample_id))
+        cross_original = originals.get(("cross-hospital", cross_hospital.split, cross_hospital.sample_id))
+        if simclr_original is None or cross_original is None:
+            raise ValueError(f"Missing original-context prediction for condition {paired_key}.")
+        for original in (simclr_original, cross_original):
+            if (
+                original.slide_id != simclr.slide_id
+                or original.hospital_id != simclr.hospital_id
+                or original.label != simclr.label
+            ):
+                raise ValueError(f"Original and counterfactual sample metadata differ for {paired_key}.")
+        if (
+            simclr_original.slide_id != cross_original.slide_id
+            or simclr_original.hospital_id != cross_original.hospital_id
+            or simclr_original.label != cross_original.label
+        ):
+            raise ValueError(f"Original predictions are not aligned for condition {paired_key}.")
+        if simclr.dose == 0 and (
+            not math.isclose(simclr.probability, simclr_original.probability, abs_tol=1e-12)
+            or not math.isclose(
+                cross_hospital.probability,
+                cross_original.probability,
+                abs_tol=1e-12,
+            )
+        ):
+            raise ValueError(f"Zero-dose predictions must equal original predictions for {paired_key}.")
+        if (
+            simclr.donor_hospital is None
+            or simclr.donor_replicate is None
+            or simclr.donor_sample_id is None
+            or simclr.donor_slide_id is None
+        ):
+            raise ValueError(f"Missing donor identity for condition {paired_key}.")
+        source_draw_key = (
+            simclr.split,
+            simclr.donor_mode,
+            simclr.donor_hospital,
+            simclr.donor_replicate,
+            simclr.sample_id,
+        )
+        donor_identity = (simclr.donor_sample_id, simclr.donor_slide_id)
+        previous_donor = donor_by_source.setdefault(source_draw_key, donor_identity)
+        if previous_donor != donor_identity:
+            raise ValueError(f"Donor selection changed across doses for source {source_draw_key}.")
+        source_samples_by_condition[
+            (
+                simclr.split,
+                simclr.donor_mode,
+                simclr.donor_hospital,
+                simclr.donor_replicate,
+                simclr.dose,
+            )
+        ].add(simclr.sample_id)
+        paired.append(
+            _PairedShift(
+                split=simclr.split,
+                donor_mode=simclr.donor_mode,
+                donor_hospital=int(simclr.donor_hospital),
+                donor_replicate=int(simclr.donor_replicate),
+                dose=simclr.dose,
+                actual_context_fraction=simclr.actual_context_fraction,
+                sample_id=simclr.sample_id,
+                slide_id=simclr.slide_id,
+                hospital_id=simclr.hospital_id,
+                simclr_change=abs(simclr.probability - simclr_original.probability),
+                cross_hospital_change=abs(
+                    cross_hospital.probability - cross_original.probability
+                ),
+            )
+        )
+
+    condition_doses: dict[tuple[str, str, int, int], set[float]] = defaultdict(set)
+    sample_sets_by_split_mode: dict[tuple[str, str], list[set[int]]] = defaultdict(list)
+    for (split, mode, donor_hospital, replicate, dose), samples in source_samples_by_condition.items():
+        condition_doses[(split, mode, donor_hospital, replicate)].add(dose)
+        sample_sets_by_split_mode[(split, mode)].append(samples)
+    missing_zero = [condition for condition, doses in condition_doses.items() if 0.0 not in doses]
+    if missing_zero:
+        raise ValueError(f"Each donor condition must include the zero-dose reference: {missing_zero[:3]}")
+    unaligned_samples = [
+        key
+        for key, sample_sets in sample_sets_by_split_mode.items()
+        if any(samples != sample_sets[0] for samples in sample_sets[1:])
+    ]
+    if unaligned_samples:
+        raise ValueError(
+            "Source sample IDs must be identical across donor hospitals, draws, and doses: "
+            f"{unaligned_samples}."
+        )
+
+    return paired
+
+
+def _bootstrap_means(
+    rows: list[_PairedShift],
+    slide_index: dict[tuple[int, int], int],
+    slide_weights: np.ndarray,
+) -> tuple[
+    dict[str, float],
+    dict[str, dict[str, float | None]],
+    int,
+]:
+    indices = np.asarray(
+        [slide_index[(row.hospital_id, row.slide_id)] for row in rows],
+        dtype=np.int64,
+    )
+    simclr_values = np.asarray([row.simclr_change for row in rows], dtype=np.float64)
+    cross_values = np.asarray([row.cross_hospital_change for row in rows], dtype=np.float64)
+    differences = cross_values - simclr_values
+    distributions = {
+        "simclr": [],
+        "cross_hospital": [],
+        "difference": [],
+    }
+    for replicate in slide_weights:
+        weights = replicate[indices]
+        total = int(weights.sum())
+        if total == 0:
+            continue
+        distributions["simclr"].append(float(np.average(simclr_values, weights=weights)))
+        distributions["cross_hospital"].append(
+            float(np.average(cross_values, weights=weights))
+        )
+        distributions["difference"].append(float(np.average(differences, weights=weights)))
+
+    intervals: dict[str, dict[str, float | None]] = {}
+    for metric, values in distributions.items():
+        if values:
+            lower, upper = np.quantile(values, [0.025, 0.975])
+            intervals[metric] = {"lower": float(lower), "upper": float(upper)}
+        else:
+            intervals[metric] = {"lower": None, "upper": None}
+    point_estimates = {
+        "simclr": float(simclr_values.mean()),
+        "cross_hospital": float(cross_values.mean()),
+        "difference": float(differences.mean()),
+    }
+    valid_replicates = len(distributions["difference"])
+    if valid_replicates == 0:
+        raise ValueError("No valid slide-bootstrap replicates were available for a condition.")
+    return point_estimates, intervals, valid_replicates
+
+
+def _write_svg(rows: list[dict[str, Any]], path: Path) -> None:
+    plot_rows = [
+        row
+        for row in rows
+        if row["split"] == "validation" and row["donor_hospital"] == "all"
+    ]
+    modes = sorted({str(row["donor_mode"]) for row in plot_rows})
+    if not plot_rows:
+        raise ValueError("No pooled validation rows are available for the comparison figure.")
+    colors = {"random": "#1565c0", "morphology-matched": "#d84315"}
+    width, height = 900, 590
+    left, right, top, bottom = 100, 860, 110, 475
+    values = [
+        bound
+        for row in plot_rows
+        for bound in (row["difference_ci_lower"], row["difference_ci_upper"])
+        if bound is not None
+    ]
+    extent = max(max(abs(float(value)) for value in values), 0.02)
+    y_min, y_max = -extent * 1.15, extent * 1.15
+    dose_values = sorted({float(row["dose"]) for row in plot_rows})
+    x_min, x_max = min(dose_values), max(dose_values)
+    if x_min == x_max:
+        x_min, x_max = 0.0, 1.0
+    x = lambda dose: left + (float(dose) - x_min) / (x_max - x_min) * (right - left)
+    y = lambda value: bottom - (float(value) - y_min) / (y_max - y_min) * (bottom - top)
+    lines = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">',
+        '<rect width="100%" height="100%" fill="white"/>',
+        '<text x="450" y="34" text-anchor="middle" font-size="21" font-family="sans-serif" font-weight="bold">Paired context-sensitivity contrast</text>',
+        '<text x="450" y="58" text-anchor="middle" font-size="13" font-family="sans-serif">Validation primary: cross-hospital minus SimCLR mean absolute probability shift</text>',
+    ]
+    for tick in np.linspace(y_min, y_max, 5):
+        lines.extend(
+            [
+                f'<line x1="{left}" y1="{y(tick):.2f}" x2="{right}" y2="{y(tick):.2f}" stroke="#dddddd"/>',
+                f'<text x="{left - 12}" y="{y(tick) + 4:.2f}" text-anchor="end" font-size="11" font-family="sans-serif">{tick:.3f}</text>',
+            ]
+        )
+    lines.extend(
+        [
+            f'<line x1="{left}" y1="{y(0):.2f}" x2="{right}" y2="{y(0):.2f}" stroke="#555555" stroke-dasharray="5,4"/>',
+            f'<line x1="{left}" y1="{top}" x2="{left}" y2="{bottom}" stroke="#333333"/>',
+            f'<line x1="{left}" y1="{bottom}" x2="{right}" y2="{bottom}" stroke="#333333"/>',
+            '<text x="480" y="525" text-anchor="middle" font-size="13" font-family="sans-serif">Requested context replacement dose</text>',
+            '<text x="24" y="290" text-anchor="middle" font-size="13" font-family="sans-serif" transform="rotate(-90 24 290)">Cross-hospital − SimCLR shift</text>',
+        ]
+    )
+    for tick in np.linspace(x_min, x_max, min(5, max(2, len(dose_values)))):
+        lines.append(
+            f'<text x="{x(tick):.2f}" y="{bottom + 20}" text-anchor="middle" font-size="11" font-family="sans-serif">{tick:.2f}</text>'
+        )
+    for mode_index, mode in enumerate(modes):
+        color = colors.get(mode, ("#2e7d32", "#6a1b9a", "#00838f")[mode_index % 3])
+        selected = sorted(
+            (row for row in plot_rows if row["donor_mode"] == mode),
+            key=lambda row: float(row["dose"]),
+        )
+        coordinates = [
+            (
+                x(float(row["dose"])),
+                y(float(row["cross_minus_simclr"])),
+                y(float(row["difference_ci_lower"])),
+                y(float(row["difference_ci_upper"])),
+            )
+            for row in selected
+        ]
+        lines.append(
+            f'<polyline points="{" ".join(f"{px:.2f},{py:.2f}" for px, py, _, _ in coordinates)}" fill="none" stroke="{color}" stroke-width="2.5"/>'
+        )
+        for px, py, low, high in coordinates:
+            lines.extend(
+                [
+                    f'<line x1="{px:.2f}" y1="{low:.2f}" x2="{px:.2f}" y2="{high:.2f}" stroke="{color}" stroke-width="1.5"/>',
+                    f'<circle cx="{px:.2f}" cy="{py:.2f}" r="4" fill="{color}"/>',
+                ]
+            )
+        legend_y = top + 18 * mode_index
+        lines.extend(
+            [
+                f'<line x1="{right - 150}" y1="{legend_y}" x2="{right - 130}" y2="{legend_y}" stroke="{color}" stroke-width="2.5"/>',
+                f'<text x="{right - 124}" y="{legend_y + 4}" font-size="11" font-family="sans-serif">{mode}</text>',
+            ]
+        )
+    lines.append(
+        '<text x="480" y="560" text-anchor="middle" font-size="11" font-family="sans-serif">Negative values indicate smaller prediction shifts for cross-hospital training; bars are 95% paired slide-bootstrap intervals.</text>'
+    )
+    lines.append("</svg>")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def run_dose_response_comparison(
+    predictions_csv: Path,
+    output_dir: Path,
+    split_names: tuple[str, ...] = ("validation", "test"),
+    donor_modes: tuple[str, ...] = DONOR_MODES,
+    bootstrap_replicates: int = 500,
+    seed: int = 42,
+) -> dict[str, Any]:
+    if not split_names or len(set(split_names)) != len(split_names):
+        raise ValueError("Select one or more distinct evaluation splits.")
+    if set(split_names) - set(SPLITS) or "validation" not in split_names:
+        raise ValueError("The primary comparison requires validation; only validation and test are supported.")
+    if not donor_modes or len(set(donor_modes)) != len(donor_modes):
+        raise ValueError("Select one or more distinct donor modes.")
+    if set(donor_modes) - set(DONOR_MODES):
+        raise ValueError(f"Unsupported donor modes: {sorted(set(donor_modes) - set(DONOR_MODES))}.")
+    if bootstrap_replicates < 1 or seed < 0:
+        raise ValueError("Bootstrap replicates must be positive and seed non-negative.")
+    if output_dir.exists():
+        raise FileExistsError(f"Refusing to overwrite an existing output directory: {output_dir}")
+
+    paired = _read_paired_shifts(predictions_csv, split_names, donor_modes)
+    output_dir.mkdir(parents=True)
+    metric_rows: list[dict[str, Any]] = []
+    bootstrap_by_split: dict[str, tuple[dict[tuple[int, int], int], np.ndarray]] = {}
+    for split_name in split_names:
+        split_rows = [row for row in paired if row.split == split_name]
+        slide_keys = sorted({(row.hospital_id, row.slide_id) for row in split_rows})
+        slide_index = {key: index for index, key in enumerate(slide_keys)}
+        _, slide_weights = _slide_bootstrap_weights(
+            np.arange(len(slide_keys), dtype=np.int64),
+            bootstrap_replicates,
+            seed + (0 if split_name == "validation" else 1_000_003),
+        )
+        bootstrap_by_split[split_name] = (slide_index, slide_weights)
+        grouped: dict[tuple[str, str, str, float], list[_PairedShift]] = defaultdict(list)
+        for row in split_rows:
+            grouped[(row.donor_mode, str(row.donor_hospital), row.split, row.dose)].append(row)
+            grouped[(row.donor_mode, "all", row.split, row.dose)].append(row)
+
+        for (mode, donor_hospital, _, dose), rows in sorted(grouped.items()):
+            point, intervals, valid_replicates = _bootstrap_means(
+                rows,
+                slide_index,
+                slide_weights,
+            )
+            metric_rows.append(
+                {
+                    "split": split_name,
+                    "split_role": "primary" if split_name == "validation" else "descriptive_only",
+                    "donor_mode": mode,
+                    "donor_hospital": donor_hospital,
+                    "dose": dose,
+                    "actual_context_fraction": rows[0].actual_context_fraction,
+                    "simclr_mean_abs_probability_change": point["simclr"],
+                    "simclr_ci_lower": intervals["simclr"]["lower"],
+                    "simclr_ci_upper": intervals["simclr"]["upper"],
+                    "cross_hospital_mean_abs_probability_change": point["cross_hospital"],
+                    "cross_hospital_ci_lower": intervals["cross_hospital"]["lower"],
+                    "cross_hospital_ci_upper": intervals["cross_hospital"]["upper"],
+                    "cross_minus_simclr": point["difference"],
+                    "difference_ci_lower": intervals["difference"]["lower"],
+                    "difference_ci_upper": intervals["difference"]["upper"],
+                    "valid_replicates": valid_replicates,
+                    "patch_count": len({row.sample_id for row in rows}),
+                    "slide_count": len({(row.hospital_id, row.slide_id) for row in rows}),
+                    "donor_replicates": len({row.donor_replicate for row in rows}),
+                }
+            )
+
+    with (output_dir / "paired_dose_response.csv").open("w", newline="", encoding="utf-8") as output_file:
+        writer = csv.DictWriter(output_file, fieldnames=OUTPUT_FIELDS)
+        writer.writeheader()
+        writer.writerows(metric_rows)
+    figure_path = output_dir / "paired_dose_response.svg"
+    _write_svg(metric_rows, figure_path)
+    metadata = {
+        "analysis": "paired SimCLR versus cross-hospital context dose-response",
+        "input_predictions_csv": str(predictions_csv),
+        "models": list(MODELS),
+        "primary_split": "validation",
+        "test_interpretation": "descriptive_only",
+        "donor_modes": list(donor_modes),
+        "estimand": (
+            "mean absolute per-patch probability change from original context; "
+            "paired contrast is cross-hospital minus SimCLR"
+        ),
+        "interpretation": (
+            "Negative contrasts indicate smaller context-induced prediction shifts "
+            "for cross-hospital training."
+        ),
+        "bootstrap_replicates": bootstrap_replicates,
+        "bootstrap_seed": seed,
+        "bootstrap_unit": "(held-out hospital_id, slide_id) clusters",
+        "bootstrap_resampling": (
+            "The same slide resamples are used across models, donor hospitals, "
+            "donor modes, doses, and the paired contrast within each split."
+        ),
+        "uncertainty_scope": (
+            "Within-split slide-sampling uncertainty, conditional on the selected "
+            "patches and donor draws; not training-seed or hospital-population uncertainty."
+        ),
+        "training_or_model_inference": False,
+        "outputs": {
+            "metrics": "paired_dose_response.csv",
+            "figure": "paired_dose_response.svg",
+        },
+        "row_counts": {
+            split_name: sum(row["split"] == split_name for row in metric_rows)
+            for split_name in split_names
+        },
+        "split_roles": {
+            split_name: "primary" if split_name == "validation" else "descriptive_only"
+            for split_name in split_names
+        },
+        "slide_counts": {
+            split_name: len(
+                {
+                    (row.hospital_id, row.slide_id)
+                    for row in paired
+                    if row.split == split_name
+                }
+            )
+            for split_name in split_names
+        },
+    }
+    (output_dir / "run_metadata.json").write_text(
+        json.dumps(metadata, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return metadata
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Compare paired SimCLR and cross-hospital dose-response predictions."
+    )
+    parser.add_argument("--predictions-csv", type=Path, required=True)
+    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument(
+        "--splits",
+        nargs="+",
+        choices=SPLITS,
+        default=["validation", "test"],
+        help="Validation is primary; test estimates are descriptive only.",
+    )
+    parser.add_argument(
+        "--donor-modes",
+        nargs="+",
+        choices=DONOR_MODES,
+        default=list(DONOR_MODES),
+    )
+    parser.add_argument("--bootstrap-replicates", type=int, default=500)
+    parser.add_argument("--seed", type=int, default=42)
+    args = parser.parse_args()
+    metadata = run_dose_response_comparison(
+        args.predictions_csv,
+        args.output_dir,
+        split_names=tuple(args.splits),
+        donor_modes=tuple(args.donor_modes),
+        bootstrap_replicates=args.bootstrap_replicates,
+        seed=args.seed,
+    )
+    print(f"Paired dose-response comparison saved to {args.output_dir}")
+    print(f"Primary split: {metadata['primary_split']}")
+    print(f"Donor modes: {', '.join(metadata['donor_modes'])}")
+
+
+if __name__ == "__main__":
+    main()

@@ -24,6 +24,8 @@ diagnostic tool**.
 - [Fold-aware validation comparison](#fold-aware-validation-comparison)
 - [Hospital-direction projection-strength frontier](#hospital-direction-projection-strength-frontier)
 - [Context-swap seam sensitivity](#context-swap-seam-sensitivity)
+- [Hospital-conditioned context dose-response](#hospital-conditioned-context-dose-response)
+- [Paired dose-response comparison](#paired-dose-response-comparison)
 - [Tests and checks](#tests-and-checks)
 - [Implementation notes](#implementation-notes)
 - [Completed experiment record](./docs/EXPERIMENTS.md)
@@ -687,6 +689,37 @@ context-swap-calibration \
 By default this uses all model conditions in the file and 500 paired
 whole-slide bootstrap replicates. It writes calibration metrics,
 fixed-bin reliability summaries, and `dose-response-calibration.svg`.
+To compare ordinary SimCLR and cross-hospital context sensitivity on the same
+source patches, donor selections, and replacement doses, analyze the saved
+dose-response predictions without loading images or running inference:
+
+```bash
+context-swap-dose-response-comparison \
+  --predictions-csv /path/to/dose-response/predictions.csv \
+  --output-dir /path/to/new-dose-response-comparison
+```
+
+The paired difference is `cross-hospital − SimCLR` in mean absolute
+per-patch probability change from each model's original-context prediction.
+Negative values indicate smaller prediction shifts for cross-hospital
+training. Results are reported by donor hospital and pooled across donor
+hospitals, dose, and donor mode. Validation is the primary comparison; test
+rows are explicitly marked `descriptive_only`. The 95% intervals use paired
+whole-slide bootstrap resamples, shared across models and conditions, and are
+conditional on the selected patches and donor draws. The output directory must
+be new. Outputs are `paired_dose_response.csv`,
+`paired_dose_response.svg`, and `run_metadata.json`. To restrict the analysis
+to random donors, pass `--donor-modes random`; use `--splits validation` to
+omit test results. Record a completed analysis run in
+[`docs/EXPERIMENTS.md`](./docs/EXPERIMENTS.md).
+
+On the official seed-42 validation split, the cross-hospital-minus-SimCLR
+shift was −0.0671 (95% paired slide-bootstrap interval [−0.0951, −0.0116])
+at 74.2% realized random-donor replacement. Test estimates were mixed and are
+descriptive only; this measures prediction sensitivity, not accuracy or
+generalization across hospitals. Full results are in the
+[experiment record](./docs/EXPERIMENTS.md).
+
 
 The first GPU pilot completed for
 `context-swap-generalization-pilot-fold4-test2-seed43` (training seed 43,

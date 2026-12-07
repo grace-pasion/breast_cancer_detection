@@ -7,6 +7,40 @@ across training seeds or a population of hospitals.
 
 ## Experiments run
 
+- **Paired dose-response contrast, official seed 42** — submitted locally on
+  CPU on 2026-12-07; no Slurm job ID. Reuses the completed 22-condition
+  official-split `predictions.csv` and compares `simclr` with
+  `cross-hospital` on paired samples, donor selections, and doses. Includes
+  random and morphology-matched donors from training hospitals 0/3/4,
+  validation hospital 1 as the primary split, test hospital 2 as descriptive,
+  and 500 paired slide-bootstrap replicates (seed 42). Analysis only: no model
+  training or inference. Output:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-resub-b200-20261122-5h/paired-dose-response-official-seed42-20261207-cpu/`.
+  - **Status:** completed locally on CPU; no model training or inference. The
+    paired output has 40 rows per split, covering 512 patches across 10
+    held-out slides, three donor hospitals, five doses, and pooled plus
+    donor-specific estimates for each donor mode. All 500 slide-bootstrap
+    replicates were valid.
+  - **Validation result:** at 75% requested random-donor replacement (74.2%
+    realized), the paired cross-hospital-minus-SimCLR difference in mean
+    absolute probability change was −0.0671 (95% slide-bootstrap interval
+    [−0.0951, −0.0116]); at full replacement it was −0.0705
+    ([−0.1067, −0.0106]). With morphology-matched donors at full replacement,
+    the difference was −0.0630 ([−0.0928, −0.0055]). Negative values mean
+    smaller context-induced probability shifts for cross-hospital training;
+    they do not establish better accuracy or generalization.
+  - **Test result:** descriptive only. With random donors, the difference was
+    +0.0439 (95% interval [+0.0192, +0.0651]) at 49.2% realized replacement
+    and +0.0454 ([+0.0168, +0.0661]) at 74.2%; at full replacement it was
+    +0.0140 ([−0.0141, +0.0328]). Thus, test point estimates at intermediate
+    doses were opposite the validation direction; test results were not used
+    for method selection.
+  - **Limitations:** one training seed, one validation hospital, one test
+    hospital, and 512 sampled patches per held-out split. Intervals describe
+    slide-sampling uncertainty conditional on the selected patches and donor
+    draws, not variation across seeds or hospitals. Results concern
+    probability-shift sensitivity, not prediction accuracy.
+
 - **Validation-to-test calibration transfer, official seed 42** — completed
   local CPU analysis (no Slurm job ID) on all 18 completed conditions in
   `context-swap-resub-b200-20261122-5h`. A positive temperature per condition
