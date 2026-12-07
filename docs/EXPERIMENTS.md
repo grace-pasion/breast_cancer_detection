@@ -7,6 +7,36 @@ across training seeds or a population of hospitals.
 
 ## Experiments run
 
+- **Context-instability error-risk ranking, official seed 42** — completed
+  locally on CPU using the existing official-split dose-response
+  `predictions.csv` at
+  `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-resub-b200-20261122-5h/dose-response-official-all-22-conditions-seed42-20261204/predictions.csv`.
+  Compares original-confidence and full-ring random-donor instability
+  rankings for paired SimCLR and cross-hospital predictions. Validation
+  hospital 1 is primary; test hospital 2 is descriptive only. Uses 500
+  whole-slide bootstrap replicates, seed 42. Analysis only; no model training
+  or inference. Output:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-resub-b200-20261122-5h/context-instability-official-seed42-20261207-cpu/`.
+  - **Status:** completed locally on CPU. It produced 252 ranking-metric
+    rows, 84 paired instability-minus-confidence rows, and per-patch scores
+    for 512 patches per model and split across 10 slides. All 500 bootstrap
+    replicates were valid.
+  - **Validation result:** confidence ranking had lower AURC than instability
+    for both models. The instability-minus-confidence AURC difference was
+    +0.0784 (95% slide-bootstrap interval [+0.0441, +0.1432]) for SimCLR and
+    +0.0491 ([+0.0196, +0.1401]) for cross-hospital. At 50% retained coverage,
+    the corresponding selective-error differences were +0.0820
+    ([+0.0379, +0.1781]) and +0.0508 ([+0.0106, +0.1652]). On this validation
+    sample, instability did not improve error-risk ranking over confidence.
+  - **Test result:** descriptive only. Instability-minus-confidence AURC
+    differences were +0.0467 (95% interval [−0.0095, +0.1175]) for SimCLR
+    and +0.0564 ([−0.0252, +0.1040]) for cross-hospital. Test results were
+    not used for method selection.
+  - **Limitations:** one training seed, one validation hospital, one test
+    hospital, and 512 sampled patches per held-out split. Intervals describe
+    slide-sampling uncertainty conditional on selected patches and donor
+    draws, not variation across seeds or hospitals.
+
 - **Paired dose-response contrast, official seed 42** — submitted locally on
   CPU on 2026-12-07; no Slurm job ID. Reuses the completed 22-condition
   official-split `predictions.csv` and compares `simclr` with

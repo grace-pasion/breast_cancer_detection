@@ -15,6 +15,7 @@ diagnostic tool**.
 - [Experiments](#experiments)
 - [RePe-style hospital-direction projection](#repe-style-hospital-direction-projection)
 - [Confidence-ranked selective prediction](#confidence-ranked-selective-prediction)
+- [Context-instability error-risk ranking](#context-instability-error-risk-ranking)
 - [Repository map](#repository-map)
 - [Setup](#setup)
 - [Prepare data on the CPU node](#prepare-data-on-the-cpu-node)
@@ -785,6 +786,40 @@ with risk-coverage estimates and slide-bootstrap intervals,
 `paired_comparisons.csv` with paired differences from baseline,
 `risk-coverage.svg`, and `run_metadata.json` with the metric definitions,
 input run, and uncertainty limitations.
+
+## Context-instability error-risk ranking
+
+This analysis asks whether a patch's prediction instability across donor
+hospitals identifies errors that the original prediction's confidence ranking
+misses. It reuses the saved dose-response `predictions.csv`: each patch's
+instability is the mean absolute probability change across full-context random
+donor replacements, with no model training or inference. It compares retaining
+the highest-confidence patches, retaining the lowest-instability patches, and
+a tie-aware random-retention baseline. Validation is primary; test estimates
+are descriptive only.
+
+Risk-coverage and AURC comparisons use the existing 0.5 prediction threshold
+and tie-aware selective-prediction calculations. Slide-bootstrap intervals
+resample whole source slides within hospital; paired differences are
+instability minus confidence, so negative values favor instability ranking.
+Intervals describe within-run slide-sampling uncertainty, not variation across
+training seeds or hospitals.
+
+```bash
+context-swap-context-instability \
+  --predictions-csv /path/to/dose-response/predictions.csv \
+  --output-dir /path/to/new-context-instability \
+  --splits validation test \
+  --bootstrap-replicates 500 \
+  --seed 42
+```
+
+The analysis requires paired SimCLR and cross-hospital predictions, aligned
+source patches and donor selections, and validation data. It writes
+`per_patch_instability.csv`, `instability_metrics.csv`,
+`instability_vs_confidence.csv`, `risk_coverage.svg`, and `run_metadata.json`.
+The validation ranking comparisons are the primary estimates; test results
+must not be used for model selection.
 
 ## Layer-wise training-only representation probes
 
