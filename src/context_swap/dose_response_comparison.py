@@ -70,6 +70,20 @@ class _PairedShift:
     hospital_id: int
     simclr_change: float
     cross_hospital_change: float
+    simclr_transition: str
+    cross_hospital_transition: str
+    simclr_original_error: int
+    cross_hospital_original_error: int
+    simclr_condition_error: int
+    cross_hospital_condition_error: int
+
+
+def _error_transition(original_error: int, condition_error: int) -> str:
+    if original_error == 0 and condition_error == 1:
+        return "correct_to_incorrect"
+    if original_error == 1 and condition_error == 0:
+        return "incorrect_to_correct"
+    return "unchanged"
 
 
 def _read_integer(value: str, field: str, line_number: int) -> int:
@@ -208,11 +222,38 @@ def _read_paired_shifts(
             f"Requested split/donor-mode conditions are missing: {sorted(missing_conditions)}"
         )
 
+    original_sample_ids_by_split: dict[str, set[int]] = {}
+    for split in split_names:
+        original_sample_sets = {
+            model: {
+                sample_id
+                for (original_model, original_split, sample_id) in originals
+                if original_model == model and original_split == split
+            }
+            for model in MODELS
+        }
+        if any(not sample_ids for sample_ids in original_sample_sets.values()):
+            raise ValueError(f"Original predictions are missing for {split}.")
+        if original_sample_sets["simclr"] != original_sample_sets["cross-hospital"]:
+            raise ValueError(f"Original sample IDs are not aligned between models for {split}.")
+        original_sample_ids_by_split[split] = original_sample_sets["simclr"]
+        for sample_id in sorted(original_sample_sets["simclr"]):
+            simclr_original = originals[("simclr", split, sample_id)]
+            cross_original = originals[("cross-hospital", split, sample_id)]
+            if any(
+                getattr(simclr_original, field) != getattr(cross_original, field)
+                for field in ("slide_id", "hospital_id", "label")
+            ):
+                raise ValueError(
+                    f"Original split metadata is not aligned for {split} sample {sample_id}."
+                )
+
     paired: list[_PairedShift] = []
     donor_by_source: dict[tuple[str, str, int, int, int], tuple[int, int]] = {}
     source_samples_by_condition: dict[
         tuple[str, str, int, int, float], set[int]
     ] = defaultdict(set)
+    fractions_by_dose: dict[tuple[str, str, float], set[float]] = defaultdict(set)
     seen_keys = {
         key[1:] for key in interventions
     }
@@ -302,6 +343,9 @@ def _read_paired_shifts(
                 simclr.dose,
             )
         ].add(simclr.sample_id)
+        fractions_by_dose[
+            (simclr.split, simclr.donor_mode, simclr.dose)
+        ].add(simclr.actual_context_fraction)
         paired.append(
             _PairedShift(
                 split=simclr.split,
@@ -317,17 +361,57 @@ def _read_paired_shifts(
                 cross_hospital_change=abs(
                     cross_hospital.probability - cross_original.probability
                 ),
+                simclr_transition=_error_transition(
+                    int((simclr_original.probability >= 0.5) != bool(simclr.label)),
+                    int((simclr.probability >= 0.5) != bool(simclr.label)),
+                ),
+                cross_hospital_transition=_error_transition(
+                    int(
+                        (cross_original.probability >= 0.5)
+                        != bool(cross_hospital.label)
+                    ),
+                    int(
+                        (cross_hospital.probability >= 0.5)
+                        != bool(cross_hospital.label)
+                    ),
+                ),
+                simclr_original_error=int(
+                    (simclr_original.probability >= 0.5) != bool(simclr.label)
+                ),
+                cross_hospital_original_error=int(
+                    (cross_original.probability >= 0.5)
+                    != bool(cross_hospital.label)
+                ),
+                simclr_condition_error=int(
+                    (simclr.probability >= 0.5) != bool(simclr.label)
+                ),
+                cross_hospital_condition_error=int(
+                    (cross_hospital.probability >= 0.5)
+                    != bool(cross_hospital.label)
+                ),
             )
         )
 
     condition_doses: dict[tuple[str, str, int, int], set[float]] = defaultdict(set)
     sample_sets_by_split_mode: dict[tuple[str, str], list[set[int]]] = defaultdict(list)
+    condition_grids: dict[tuple[str, str], set[tuple[int, int, float]]] = defaultdict(set)
     for (split, mode, donor_hospital, replicate, dose), samples in source_samples_by_condition.items():
         condition_doses[(split, mode, donor_hospital, replicate)].add(dose)
         sample_sets_by_split_mode[(split, mode)].append(samples)
+        condition_grids[(split, mode)].add((donor_hospital, replicate, dose))
     missing_zero = [condition for condition, doses in condition_doses.items() if 0.0 not in doses]
     if missing_zero:
         raise ValueError(f"Each donor condition must include the zero-dose reference: {missing_zero[:3]}")
+    incomplete_samples = [
+        (condition, sorted(original_sample_ids_by_split[condition[0]] - samples))
+        for condition, samples in source_samples_by_condition.items()
+        if samples != original_sample_ids_by_split[condition[0]]
+    ]
+    if incomplete_samples:
+        raise ValueError(
+            "Each requested donor/dose condition must include every original source sample: "
+            f"{incomplete_samples[:3]}."
+        )
     unaligned_samples = [
         key
         for key, sample_sets in sample_sets_by_split_mode.items()
@@ -337,6 +421,26 @@ def _read_paired_shifts(
         raise ValueError(
             "Source sample IDs must be identical across donor hospitals, draws, and doses: "
             f"{unaligned_samples}."
+        )
+    expected_grids = [
+        condition_grids[(split, mode)]
+        for split in split_names
+        for mode in donor_modes
+    ]
+    if any(grid != expected_grids[0] for grid in expected_grids[1:]):
+        raise ValueError(
+            "Donor hospital, replicate, and dose conditions must match across requested "
+            "splits and donor modes."
+        )
+    inconsistent_fractions = {
+        key: sorted(values)
+        for key, values in fractions_by_dose.items()
+        if len(values) != 1
+    }
+    if inconsistent_fractions:
+        raise ValueError(
+            "Actual context fractions must be consistent within each split, donor mode, "
+            f"and dose: {inconsistent_fractions}."
         )
 
     return paired
@@ -576,11 +680,20 @@ def run_dose_response_comparison(
         ),
         "bootstrap_replicates": bootstrap_replicates,
         "bootstrap_seed": seed,
+        "bootstrap_interval": "percentile",
+        "bootstrap_confidence_level": 0.95,
         "bootstrap_unit": "(held-out hospital_id, slide_id) clusters",
         "bootstrap_resampling": (
             "The same slide resamples are used across models, donor hospitals, "
             "donor modes, doses, and the paired contrast within each split."
         ),
+        "alignment_checks": [
+            "original model sample IDs and slide/hospital/label metadata",
+            "counterfactual model sample IDs and donor identities",
+            "complete source sample coverage for every donor/dose condition",
+            "consistent donor/replicate/dose grid across requested splits and modes",
+            "consistent actual context fraction within each dose",
+        ],
         "uncertainty_scope": (
             "Within-split slide-sampling uncertainty, conditional on the selected "
             "patches and donor draws; not training-seed or hospital-population uncertainty."

@@ -7,6 +7,36 @@ across training seeds or a population of hospitals.
 
 ## Experiments run
 
+- **Dose-response error transitions, official seed 42** — completed locally
+  on CPU 2026-12-08; no Slurm job ID. Reuses the completed
+  official-split `predictions.csv` for paired `simclr` and `cross-hospital`
+  predictions, both donor modes, donor hospitals 0/3/4, and all saved doses.
+  Validation hospital 1 is primary; test hospital 2 is descriptive only.
+  Uses 500 paired whole-slide bootstrap replicates, seed 42, and a 0.5
+  correctness threshold. Analysis only; no model training or inference.
+  Output:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-resub-b200-20261122-5h/dose-response-error-transitions-official-seed42-20261208-cpu/`.
+  - **Status:** completed analysis only; no model training or inference. It
+    produced 61,440 patch-model transition rows (30,720 per split), 640
+    model-specific metric rows, and 320 paired contrast rows across the two
+    donor modes, three donor hospitals plus pooled, five doses, and four
+    metrics. The analysis covered 512 patches on 10 held-out slides per split;
+    all 500 slide-bootstrap replicates were valid. SVG and metadata files were
+    written and validated.
+  - **Validation result:** for pooled random donors at full replacement
+    (dose 1.0), cross-hospital-minus-SimCLR transition-rate differences were
+    −0.0371 for correct-to-incorrect
+    (95% interval [−0.0957, +0.0212]), −0.0469 for incorrect-to-correct
+    ([−0.1076, −0.0023]), and +0.0840 for unchanged
+    ([+0.0021, +0.1303]). The counterfactual error-rate difference was
+    −0.0566 ([−0.1018, +0.0117]); its interval includes zero. These
+    patch-by-donor-draw rates do not establish better overall accuracy.
+  - **Test result:** descriptive only and not used for method selection.
+  - **Limitations:** one training seed, one validation hospital, one test
+    hospital, and 512 sampled patches per held-out split. Intervals describe
+    slide-sampling uncertainty conditional on selected patches and donor
+    draws, not variation across seeds or hospitals.
+
 - **Donor-specific context-instability and confidence-miss audit, official
   seed 42** — completed locally on CPU using the existing official-split
   dose-response `predictions.csv` at

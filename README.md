@@ -27,6 +27,7 @@ diagnostic tool**.
 - [Context-swap seam sensitivity](#context-swap-seam-sensitivity)
 - [Hospital-conditioned context dose-response](#hospital-conditioned-context-dose-response)
 - [Paired dose-response comparison](#paired-dose-response-comparison)
+- [Dose-response error transitions](#dose-response-error-transitions)
 - [Tests and checks](#tests-and-checks)
 - [Implementation notes](#implementation-notes)
 - [Completed experiment record](./docs/EXPERIMENTS.md)
@@ -713,6 +714,12 @@ be new. Outputs are `paired_dose_response.csv`,
 to random donors, pass `--donor-modes random`; use `--splits validation` to
 omit test results. Record a completed analysis run in
 [`docs/EXPERIMENTS.md`](./docs/EXPERIMENTS.md).
+Before writing outputs, the command verifies aligned original sample IDs and
+split metadata, paired donor sample/slide selections across models and doses,
+complete source-patch coverage, and a consistent donor/replicate/dose grid
+across requested splits and modes. The metadata records the estimand,
+percentile interval, confidence level, bootstrap seed and replicate count, and
+the shared slide-resampling scheme.
 
 On the official seed-42 validation split, the cross-hospital-minus-SimCLR
 shift was −0.0671 (95% paired slide-bootstrap interval [−0.0951, −0.0116])
@@ -721,6 +728,30 @@ descriptive only; this measures prediction sensitivity, not accuracy or
 generalization across hospitals. Full results are in the
 [experiment record](./docs/EXPERIMENTS.md).
 
+### Dose-response error transitions
+
+The paired probability-shift comparison measures how far predictions move,
+not whether a patch becomes correct or incorrect. This CPU-only analysis
+reuses the same saved predictions and pairing checks to classify every
+patch-by-donor-draw observation as `correct_to_incorrect`,
+`incorrect_to_correct`, or `unchanged`, at the existing 0.5 probability
+threshold. It also reports the counterfactual error rate.
+
+```bash
+context-swap-dose-response-error-transitions \
+  --predictions-csv /path/to/dose-response/predictions.csv \
+  --output-dir /path/to/new-dose-response-error-transitions
+```
+
+Outputs include patch-level transitions, model-specific rates, paired
+cross-hospital-minus-SimCLR contrasts, a validation plot, and run metadata.
+Rates are summarized by dose, donor hospital (plus pooled), donor mode, and
+model. Paired 95% percentile intervals resample held-out slides with the same
+slide draws for both models and all conditions. Validation is primary; test
+results are descriptive only. No model training, image loading, or inference
+is performed. The command rejects unpaired predictions and incomplete source
+sample or donor/dose grids. Record completed analysis runs in
+[`docs/EXPERIMENTS.md`](./docs/EXPERIMENTS.md).
 
 The first GPU pilot completed for
 `context-swap-generalization-pilot-fold4-test2-seed43` (training seed 43,
