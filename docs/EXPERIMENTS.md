@@ -7,6 +7,42 @@ across training seeds or a population of hospitals.
 
 ## Experiments run
 
+- **Donor-hospital versus donor-patch variability decomposition, alternate
+  fold seed 43** — completed locally on CPU 2026-12-08; no Slurm job ID.
+  Reuses the completed validation predictions from the alternate-fold
+  repeated-donor run for baseline and cross-hospital models, random and
+  morphology-matched donor modes, donor hospitals 0/1/3, and five doses.
+  Validation hospital 4; three donor-patch draws per donor hospital; 500
+  source-slide bootstrap replicates, seed 42. Analysis only; no model training
+  or inference. Output:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-generalization-pilot-fold4-test2-seed43/donor-variability-decomposition-20261208-cpu/`.
+  - **Status:** completed analysis only; no training or inference. The first
+    attempt stopped before writing outputs because the saved probability
+    changes were calculated at float32 precision; validation was adjusted to
+    that serialization precision and the retry completed. Outputs contain
+    10,240 per-patch variance-component rows, 30,720 per-patch hospital
+    response rows, 100 model summary rows, and 50 paired model-comparison
+    rows for 512 source patches on 10 slides. All estimable intervals used 500
+    valid slide-bootstrap replicates; the variance share is undefined at zero
+    dose because both components are zero. Metadata and SVG were validated.
+  - **Full-replacement result:** with random donors, the donor-patch variance
+    component was 0.1757 (95% interval [0.1640, 0.2020]) for baseline and
+    0.0965 ([0.0843, 0.1028]) for cross-hospital. The donor-hospital
+    components were 0.0275 ([0.0229, 0.0380]) and 0.0329
+    ([0.0244, 0.0367]), respectively. The paired cross-hospital-minus-baseline
+    donor-patch component difference was −0.0792 ([−0.1151, −0.0632]); the
+    donor-hospital component difference was +0.0054 ([−0.0107, +0.0114]).
+    Morphology-matched donors showed the same direction for the donor-patch
+    component difference: −0.0519 ([−0.0704, −0.0371]).
+  - **Interpretation and limitations:** at full replacement, donor-patch
+    selection contributed more response variance than differences among the
+    three donor hospitals for both models and donor modes. The hospital share
+    varied at intermediate doses, so this is not a dose-invariant pattern.
+    Slide-bootstrap intervals quantify source-slide sampling only and are
+    conditional on the three selected donor-patch draws; these descriptive
+    results do not generalize to a hospital population or fresh donor
+    selections.
+
 - **Dose-response error transitions, official seed 42** — completed locally
   on CPU 2026-12-08; no Slurm job ID. Reuses the completed
   official-split `predictions.csv` for paired `simclr` and `cross-hospital`

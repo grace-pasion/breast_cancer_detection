@@ -26,6 +26,7 @@ diagnostic tool**.
 - [Hospital-direction projection-strength frontier](#hospital-direction-projection-strength-frontier)
 - [Context-swap seam sensitivity](#context-swap-seam-sensitivity)
 - [Hospital-conditioned context dose-response](#hospital-conditioned-context-dose-response)
+- [Donor-hospital versus donor-patch variability](#donor-hospital-versus-donor-patch-variability)
 - [Paired dose-response comparison](#paired-dose-response-comparison)
 - [Dose-response error transitions](#dose-response-error-transitions)
 - [Tests and checks](#tests-and-checks)
@@ -677,6 +678,40 @@ within-hospital slide-sampling uncertainty only; they are conditional on the
 sampled patches and selected donor patches and do not capture training-seed or
 hospital-population uncertainty. The existing pilot files predate this
 feature; rerun the analysis to generate intervals and donor summaries.
+
+### Donor-hospital versus donor-patch variability
+
+The existing donor-draw summary reports variation across selected donor
+patches, but does not separate that variation from differences among donor
+hospitals. This analysis reuses the alternate-fold repeated-donor
+`predictions.csv`. For each held-out patch, model, donor mode, and dose, it
+decomposes variation in absolute probability change into a donor-hospital
+component and a within-hospital donor-patch component. It also writes
+per-patch hospital-specific response summaries and paired model contrasts.
+
+```bash
+context-swap-donor-variability-decomposition \
+  --predictions-csv /path/to/alternate-fold/dose-response-donor-repeats/predictions.csv \
+  --output-dir /path/to/new-donor-variability-decomposition
+```
+
+Aggregate intervals use paired held-out-slide bootstrap resamples shared
+across models, modes, doses, and components. The alternate-fold artifact has
+only three donor-patch selections per donor hospital, so the decomposition is
+descriptive: slide-bootstrap intervals are conditional on those selected
+draws and do not estimate variability across a wider hospital population or
+a fresh set of donor-patch selections. The output metadata records the
+variance-component estimator and these limitations.
+At full random-donor replacement in the saved alternate-fold sample, the
+donor-patch variance component was 0.1757 for baseline and 0.0965 for
+cross-hospital; corresponding donor-hospital components were 0.0275 and
+0.0329. The paired donor-patch component difference was −0.0792 (95%
+slide-bootstrap interval [−0.1151, −0.0632]), while the donor-hospital
+component difference was +0.0054 ([−0.0107, +0.0114]). Treat these as
+descriptive results conditional on the three selected donor draws. At
+intermediate doses the hospital share varied, so this full-dose pattern is
+not dose-invariant. Full details are in
+[`docs/EXPERIMENTS.md`](./docs/EXPERIMENTS.md).
 
 To calculate calibration diagnostics from an existing dose-response
 `predictions.csv` without loading images, checkpoints, or running inference:
