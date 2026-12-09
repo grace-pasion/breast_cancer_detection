@@ -5,12 +5,13 @@
 The previously completed study analyses are recorded in
 [EXPERIMENTS.md](./EXPERIMENTS.md). One required follow-up is now pending:
 
-- [x] Submit the `cross-hospital-balanced` classifier run (Slurm job
-  `16209642`; completion and artifacts still need verification).
-- [ ] Verify successful training/evaluation and the expected output artifacts.
-- [ ] Record the actual runtime for job `16209642`. Its 4h59m Slurm limit is
-  only a timeout, not a verified runtime estimate; use the epoch timings and
-  final Slurm elapsed time before claiming it fits a five-hour budget.
+- [x] Submit the `cross-hospital-balanced` classifier run (replacement Slurm
+  job `16209782`; the initial 4h59m job `16209642` was canceled before
+  training started).
+- [ ] Verify successful training/evaluation and the expected output artifacts
+  for job `16209782`.
+- [ ] Record actual epoch and total runtimes for job `16209782`. Its one-day
+  Slurm limit is a timeout, not a verified runtime estimate.
 - [ ] Close the analysis-tool support gap before running all follow-ups:
   make `cross-hospital-balanced` selectable in the fixed model lists or
   interfaces for `dose_response_comparison`, `signed_context_response`,

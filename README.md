@@ -324,9 +324,9 @@ On the BYU Slurm cluster, submit the provided one-GPU job with a new run name:
 sbatch scripts/hospital_balanced_classifier.slurm hospital-balanced-official-seed42
 ```
 
-The job requests 4 hours 59 minutes on `cs2`; actual completion within that
-limit is not guaranteed. It writes scheduler logs under the experiment
-archive's `logs/` directory.
+The job requests the `cs` QoS maximum of one day on `cs2`; actual completion
+within that limit is not guaranteed. It writes scheduler logs under the
+experiment archive's `logs/` directory.
 
 For a manual run inside an existing GPU allocation, the equivalent command is:
 
@@ -349,9 +349,9 @@ artifact directories are linked from the source run; the source files are not
 modified. This makes the bundle usable by the model-agnostic analyses. The
 mandatory follow-up analysis checklist, including tools that still need
 support for this condition, is at the top of [EXPERIMENTS.md](./docs/EXPERIMENTS.md).
-The command has not been run as part of this implementation. It runs only the
-classifier stage; wall time depends on the compute node and has not been
-benchmarked against a five-hour limit.
+The command runs only the classifier stage. Wall time depends on the compute
+node; a comparable 20-epoch run took just over four hours on a B200, so a
+five-hour limit is not reliable for this H100 run.
 
 Or select experiments and adjust compute settings:
 
