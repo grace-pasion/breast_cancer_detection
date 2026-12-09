@@ -7,6 +7,66 @@ across training seeds or a population of hospitals.
 
 ## Experiments run
 
+- **Dose-path consistency audit, official seed 42** — submitted locally on
+  CPU 2026-12-08; no Slurm job ID. Reuses official saved predictions for
+  paired SimCLR and cross-hospital models, random and morphology-matched donor
+  modes, donor hospitals 0/3/4, all saved doses, and validation/test splits.
+  Validation hospital 1 is primary; test hospital 2 is descriptive only.
+  Analysis only; no training or inference. Uses 500 paired slide-bootstrap
+  replicates, seed 42. Output:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-resub-b200-20261122-5h/dose-path-consistency-official-seed42-20261208-cpu/`.
+  - **Status:** completed locally on CPU. It produced 1,008 summary rows,
+    12,288 per-patch/model trajectory rows, and 61,440 per-dose patch/model
+    response rows for 512 patches on 10 slides per split. Metadata and SVG
+    were validated. The estimands include total variation across adjacent
+    doses, absolute endpoint shift, path efficiency, direction reversals,
+    non-monotone fraction among nonzero trajectories, and zero-response
+    fraction.
+  - **Validation result:** pooled random donors at full replacement had mean
+    total variation 0.6280 for SimCLR and 0.5271 for cross-hospital. The
+    paired cross-hospital-minus-SimCLR difference was −0.1009
+    (95% slide-bootstrap interval [−0.1470, −0.0101]). The non-monotone
+    fraction was 0.6228 for SimCLR and 0.6743 for cross-hospital, with paired
+    difference +0.0522 ([+0.0198, +0.0703]). Path-efficiency difference was
+    −0.0099 ([−0.0338, +0.0211]), which includes zero. Thus, the cross-hospital
+    model showed lower cumulative path variation but a higher fraction of
+    non-monotone paths in this sample; these diagnostics do not imply better
+    accuracy.
+  - **Limitations:** one training seed and one validation hospital. Intervals
+    quantify slide sampling conditional on selected patches and donor draws,
+    not seed, hospital-population, or fresh-donor variability. Test results
+    are descriptive only.
+
+- **Signed context response, official seed 42** — submitted locally on CPU
+  2026-12-08; no Slurm job ID. Reuses the completed official-split
+  `predictions.csv` for paired SimCLR and cross-hospital predictions, random
+  and morphology-matched donor modes, donor hospitals 0/3/4, and all saved
+  replacement doses. Validation hospital 1 is primary; test hospital 2 is
+  descriptive only. Analysis only; no training or inference. Uses 500 paired
+  slide-bootstrap replicates, seed 42. Output:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-resub-b200-20261122-5h/signed-context-response-official-seed42-20261208-final-cpu/`.
+  - **Status:** completed locally on CPU. It produced 3,600 model/contrast
+    metric rows and 61,440 patch-model signed-response rows for 512 patches
+    across 10 slides per split. Metadata and SVG were validated. The label
+    strata can have fewer valid bootstrap replicates when resampling omits
+    every slide containing that label; replicate counts are reported per row.
+    An initial completed pass used the sibling `...20261208-cpu/` directory;
+    the final rerun records pooled donor-draw counts explicitly.
+  - **Validation result:** at full random-donor replacement pooled over donor
+    hospitals, mean signed shifts for the negative-label patches were +0.3630
+    (95% slide-bootstrap interval [+0.3320, +0.3940]) for SimCLR and +0.3884
+    ([+0.3575, +0.4185]) for cross-hospital. For positive-label patches, the
+    means were −0.1564 ([−0.2754, −0.0068]) and −0.1486
+    ([−0.1715, −0.0042]), respectively. The paired cross-hospital-minus-
+    SimCLR differences included zero for both label groups (+0.0254
+    [−0.0088, +0.0528] for label 0; +0.0078 [−0.1324, +0.1242] for label 1).
+    This indicates opposite signed response directions by label in this
+    sample, without evidence of a model difference in signed mean response.
+  - **Limitations:** single training seed and validation hospital; the
+    slide-bootstrap intervals are conditional on selected patches and donor
+    draws and do not estimate variability across seeds, hospitals, or new
+    donor selections. Test estimates are descriptive only.
+
 - **Donor-hospital versus donor-patch variability decomposition, alternate
   fold seed 43** — completed locally on CPU 2026-12-08; no Slurm job ID.
   Reuses the completed validation predictions from the alternate-fold

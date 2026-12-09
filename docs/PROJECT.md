@@ -188,6 +188,30 @@ These descriptive results and their slide-bootstrap limitations are recorded
 in the [experiment log](./EXPERIMENTS.md); they do not establish generalization
 across training seeds or hospitals.
 
+#### Completed diagnostic: signed context response
+
+The official-seed-42 analysis of saved predictions separated the direction
+of each probability shift from its magnitude. At full random-donor
+replacement, negative-label patches shifted upward by +0.3630 for SimCLR and
++0.3884 for cross-hospital; positive-label patches shifted downward by
+−0.1564 and −0.1486, respectively. The paired cross-hospital-minus-SimCLR
+interval included zero for both label groups. This describes opposite
+class-conditional response directions in this validation sample, not a
+reliable difference between models. The analysis uses 500 paired slide
+bootstrap replicates and no training or inference; see
+[EXPERIMENTS.md](./EXPERIMENTS.md) for intervals and limitations.
+
+#### Completed diagnostic: dose-path consistency
+
+The dose-path audit evaluates full patch/donor trajectories rather than only
+the mean response at each dose. On official validation with random donors,
+cross-hospital training had lower mean total variation than SimCLR
+(cross-hospital-minus-SimCLR −0.1009, 95% slide-bootstrap interval
+[−0.1470, −0.0101]), but a higher non-monotone trajectory fraction
+(+0.0522, [+0.0198, +0.0703]). The path-efficiency contrast included zero.
+This is a descriptive result conditional on one seed, validation hospital,
+and selected donor draws; details are in [EXPERIMENTS.md](./EXPERIMENTS.md).
+
 #### Completed exploratory pilot
 
 The exploratory post-hoc GPU run used training seed 43, training hospitals 0, 1, and
@@ -369,8 +393,9 @@ for final evaluation.
 ## Study closeout
 
 The seam-sensitivity analysis, all-22-condition official dose-response
-analysis, ViT-baseline training, paired ViT comparison, cue-reliance analysis,
-and matched intervention audit are complete. No further experiment runs are
+analysis, signed context-response and dose-path consistency analyses,
+ViT-baseline training, paired ViT comparison, cue-reliance analysis, and
+matched intervention audit are complete. No further experiment runs are
 planned for the current study. The remaining work is the focused literature
 review and manuscript drafting listed in the [closeout record](./TODO.txt).
 

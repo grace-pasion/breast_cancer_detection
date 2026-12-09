@@ -68,8 +68,11 @@ class _PairedShift:
     sample_id: int
     slide_id: int
     hospital_id: int
+    label: int
     simclr_change: float
     cross_hospital_change: float
+    simclr_signed_change: float
+    cross_hospital_signed_change: float
     simclr_transition: str
     cross_hospital_transition: str
     simclr_original_error: int
@@ -357,8 +360,13 @@ def _read_paired_shifts(
                 sample_id=simclr.sample_id,
                 slide_id=simclr.slide_id,
                 hospital_id=simclr.hospital_id,
+                label=simclr.label,
                 simclr_change=abs(simclr.probability - simclr_original.probability),
                 cross_hospital_change=abs(
+                    cross_hospital.probability - cross_original.probability
+                ),
+                simclr_signed_change=simclr.probability - simclr_original.probability,
+                cross_hospital_signed_change=(
                     cross_hospital.probability - cross_original.probability
                 ),
                 simclr_transition=_error_transition(

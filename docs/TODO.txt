@@ -5,8 +5,8 @@
 No required analyses or experiment runs remain for the current study. The
 ViT baseline and paired comparison with the baseline and I-JEPA, cue-reliance
 analysis, matched intervention audit, seam-sensitivity analysis, and official
-22-condition dose-response analysis are complete and recorded in
-[EXPERIMENTS.md](./EXPERIMENTS.md).
+22-condition dose-response, signed context-response, and dose-path consistency
+analyses are complete and recorded in [EXPERIMENTS.md](./EXPERIMENTS.md).
 
 ## Remaining project work
 

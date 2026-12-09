@@ -86,9 +86,15 @@ the official fold.
 ### 3.4 Secondary outcomes and diagnostics
 
 Report AUROC, AUPRC, Brier score, reliability diagrams, context sensitivity,
-layer-wise hospital and tumor probes, feature-displacement alignment,
-variance removed by projection, and the morphology-donor audit. Distinguish
-performance outcomes from mechanism and data-quality diagnostics.
+signed context-response direction by true label, layer-wise hospital and
+tumor probes, feature-displacement alignment, variance removed by projection,
+the morphology-donor audit, and patch-level dose-path consistency. Distinguish
+performance outcomes from mechanism and data-quality diagnostics. For signed
+response, define the estimand as context probability minus original-context
+probability and report the paired cross-hospital-minus-SimCLR contrast with
+slide-bootstrap intervals. For dose-path consistency, report total variation,
+endpoint shift, path efficiency, and reversal frequency; do not assume that
+individual prediction trajectories should be monotone.
 
 For the validation-to-test calibration-transfer diagnostic, fit one positive
 temperature per condition by minimizing validation negative log-likelihood,
@@ -128,6 +134,21 @@ single-validation-hospital comparisons and do not estimate seed or
 hospital-population variability. The ViT capacity control was not part of the
 primary projection interaction. Full paired comparisons and supporting
 diagnostics are recorded in the [experiment log](./EXPERIMENTS.md).
+
+The signed context-response analysis showed opposite class-conditional
+directions at full random-donor replacement on validation: mean shifts were
++0.3630 / +0.3884 for label 0 and −0.1564 / −0.1486 for label 1
+(SimCLR / cross-hospital). Both paired model-difference intervals included
+zero. This is conditional on one seed, one validation hospital, and the
+selected donor draws; it does not establish a general model difference.
+
+At full random-donor replacement, cross-hospital predictions had lower mean
+total variation across replacement doses than SimCLR (paired difference
+−0.1009, 95% interval [−0.1470, −0.0101]), but a higher fraction of
+non-monotone paths (+0.0522, [+0.0198, +0.0703]). The path-efficiency
+difference included zero. Interpret these as descriptive results for the
+specified validation hospital and selected donor draws, not as accuracy or
+across-hospital claims.
 
 ### Training-only layer-wise representation probes
 

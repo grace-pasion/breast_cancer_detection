@@ -27,6 +27,8 @@ diagnostic tool**.
 - [Hospital-conditioned context dose-response](#hospital-conditioned-context-dose-response)
 - [Donor-hospital versus donor-patch variability](#donor-hospital-versus-donor-patch-variability)
 - [Paired dose-response comparison](#paired-dose-response-comparison)
+- [Signed context-response analysis](#signed-context-response-analysis)
+- [Dose-path consistency audit](#dose-path-consistency-audit)
 - [Dose-response error transitions](#dose-response-error-transitions)
 - [Tests and checks](#tests-and-checks)
 - [Implementation notes](#implementation-notes)
@@ -834,6 +836,73 @@ at 74.2% realized random-donor replacement. Test estimates were mixed and are
 descriptive only; this measures prediction sensitivity, not accuracy or
 generalization across hospitals. Full results are in the
 [experiment record](./docs/EXPERIMENTS.md).
+
+### Signed context-response analysis
+
+Absolute probability shifts measure response magnitude, but can hide whether
+replacement context systematically pushes tumor probabilities up or down.
+This analysis reuses paired saved predictions and reports
+`context probability - original-context probability`. Positive values raise
+the predicted tumor probability; negative values lower it. Summaries are
+stratified by donor hospital, donor mode, dose, and true label, with a pooled
+label row. Direction fractions distinguish consistent signed shifts from
+positive and negative responses that cancel in the mean.
+
+```bash
+context-swap-signed-context-response \
+  --predictions-csv /path/to/dose-response/predictions.csv \
+  --output-dir /path/to/new-signed-context-response
+```
+
+The command writes patch/donor-level signed shifts, model-specific
+summaries, paired cross-hospital-minus-SimCLR contrasts, an SVG, and metadata.
+Intervals use shared paired held-out-slide bootstrap resamples. Validation is
+primary; test results are descriptive only. Directional consistency is the
+fraction of nonzero shifts in the more frequent direction and is undefined
+when all shifts are zero. Label-stratified bootstrap intervals omit replicates
+with no observations for that label. These summaries are conditional on the
+selected patches and donor draws, not uncertainty across training seeds or a
+hospital population. No model training, image loading, or inference is
+performed.
+
+### Dose-path consistency audit
+
+Dose-wise averages can conceal patches whose predictions reverse direction
+as more context is replaced. This CPU-only analysis reuses paired saved
+predictions to summarize each patch/donor trajectory across the complete
+saved dose grid:
+
+```bash
+context-swap-dose-path-consistency \
+  --predictions-csv /path/to/dose-response/predictions.csv \
+  --output-dir /path/to/new-dose-path-consistency
+```
+
+It reports the trajectory's signed and absolute endpoint shift, total
+variation across adjacent doses, path efficiency (absolute endpoint shift
+divided by total variation), direction-reversal count, and non-monotone
+fraction. Zero-response trajectories are reported separately; efficiency
+and non-monotone status are undefined for those trajectories. Reversals
+ignore increments within the numeric tolerance. The analysis measures
+non-monotonicity rather than assuming a smooth or monotone dose response.
+
+Summaries and paired cross-hospital-minus-SimCLR contrasts are stratified by
+donor hospital, donor mode, and true label, with pooled summaries. Intervals
+use paired held-out-slide bootstrap resamples; validation is primary and test
+results are descriptive only. Outputs include per-patch paths, per-dose
+responses, a validation figure, and run metadata. Estimates are conditional
+on the selected patches and donor draws, not variation across training seeds
+or a hospital population. No model training, image loading, or inference is
+performed.
+
+At full random-donor replacement on the official validation split, pooled
+mean total variation was 0.6280 for SimCLR and 0.5271 for cross-hospital
+(paired difference −0.1009; 95% slide-bootstrap interval
+[−0.1470, −0.0101]). The non-monotone path fraction was 0.6228 and 0.6743,
+respectively (paired difference +0.0522, [+0.0198, +0.0703]). The path-
+efficiency contrast included zero. This suggests lower cumulative shift but
+more irregular individual paths for cross-hospital in this sample; it is not
+an accuracy result. See the [experiment record](./docs/EXPERIMENTS.md).
 
 ### Dose-response error transitions
 
