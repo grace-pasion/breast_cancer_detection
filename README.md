@@ -318,6 +318,18 @@ repeat SimCLR pretraining.
 Use the completed official run as the source, and choose a new output
 directory that does not exist and is not inside the source run:
 
+On the BYU Slurm cluster, submit the provided one-GPU job with a new run name:
+
+```bash
+sbatch scripts/hospital_balanced_classifier.slurm hospital-balanced-official-seed42
+```
+
+The job requests 4 hours 59 minutes on `cs2`; actual completion within that
+limit is not guaranteed. It writes scheduler logs under the experiment
+archive's `logs/` directory.
+
+For a manual run inside an existing GPU allocation, the equivalent command is:
+
 ```bash
 context-swap \
   --data-dir /home/gpasion0/nobackup/archive/context-swap/data \
