@@ -12,8 +12,11 @@ import numpy as np
 from context_swap.dose_response import _slide_bootstrap_weights
 from context_swap.dose_response_comparison import (
     DONOR_MODES,
-    MODELS,
     SPLITS,
+    SUPPORTED_MODELS,
+    _contrast_name,
+    _model_pairs,
+    _models_for_shifts,
     _PairedShift,
     _read_paired_shifts,
 )
@@ -82,18 +85,17 @@ PATCH_FIELDS = (
 
 
 def _metric_values(rows: list[_PairedShift], model: str, metric: str) -> np.ndarray:
-    if model not in MODELS:
+    if model not in rows[0].transitions:
         raise ValueError(f"Unsupported model: {model}")
     if metric not in METRICS:
         raise ValueError(f"Unsupported transition metric: {metric}")
     if metric == "condition_error_rate":
-        field = f"{model.replace('-', '_')}_condition_error"
-    else:
-        field = f"{model.replace('-', '_')}_transition"
-    if metric == "condition_error_rate":
-        return np.asarray([getattr(row, field) for row in rows], dtype=np.float64)
+        return np.asarray(
+            [row.condition_errors[model] for row in rows],
+            dtype=np.float64,
+        )
     return np.asarray(
-        [getattr(row, field) == metric for row in rows],
+        [row.transitions[model] == metric for row in rows],
         dtype=np.float64,
     )
 
@@ -110,24 +112,26 @@ def _bootstrap_metric(
     )
     model_values = {
         model: _metric_values(rows, model, metric)
-        for model in MODELS
+        for model in _models_for_shifts(rows)
     }
-    difference = model_values["cross-hospital"] - model_values["simclr"]
+    models = tuple(model_values)
+    pairs = _model_pairs(models)
     distributions: dict[str, list[float]] = {
-        **{model: [] for model in MODELS},
-        "cross_hospital_minus_simclr": [],
+        **{model: [] for model in models},
+        **{_contrast_name(left, right): [] for left, right in pairs},
     }
     for replicate in slide_weights:
         weights = replicate[indices]
         if weights.sum() == 0:
             continue
-        for model in MODELS:
+        for model in models:
             distributions[model].append(
                 float(np.average(model_values[model], weights=weights))
             )
-        distributions["cross_hospital_minus_simclr"].append(
-            float(np.average(difference, weights=weights))
-        )
+        for left, right in pairs:
+            contrast = _contrast_name(left, right)
+            difference = model_values[right] - model_values[left]
+            distributions[contrast].append(float(np.average(difference, weights=weights)))
     intervals: dict[str, dict[str, float]] = {}
     for name, values in distributions.items():
         if not values:
@@ -138,8 +142,12 @@ def _bootstrap_metric(
         model: float(values.mean())
         for model, values in model_values.items()
     }
-    estimates["cross_hospital_minus_simclr"] = float(difference.mean())
-    return estimates, intervals, len(distributions["cross_hospital_minus_simclr"])
+    for left, right in pairs:
+        contrast = _contrast_name(left, right)
+        estimates[contrast] = float(
+            (model_values[right] - model_values[left]).mean()
+        )
+    return estimates, intervals, len(distributions[_contrast_name(*pairs[0])])
 
 
 def _metadata(row: _PairedShift) -> dict[str, Any]:
@@ -193,7 +201,7 @@ def _summary_rows(
                     "slide_count": len({(row.hospital_id, row.slide_id) for row in rows}),
                     "donor_replicates": len({row.donor_replicate for row in rows}),
                 }
-                for model in MODELS:
+                for model in _models_for_shifts(rows):
                     metric_rows.append(
                         {
                             **shared,
@@ -205,18 +213,19 @@ def _summary_rows(
                             "valid_replicates": valid_replicates,
                         }
                     )
-                contrast = "cross_hospital_minus_simclr"
-                contrast_rows.append(
-                    {
-                        **shared,
-                        "contrast": contrast,
-                        "metric": metric,
-                        "estimate": estimates[contrast],
-                        "ci_lower": intervals[contrast]["lower"],
-                        "ci_upper": intervals[contrast]["upper"],
-                        "valid_replicates": valid_replicates,
-                    }
-                )
+                for left, right in _model_pairs(_models_for_shifts(rows)):
+                    contrast = _contrast_name(left, right)
+                    contrast_rows.append(
+                        {
+                            **shared,
+                            "contrast": contrast,
+                            "metric": metric,
+                            "estimate": estimates[contrast],
+                            "ci_lower": intervals[contrast]["lower"],
+                            "ci_upper": intervals[contrast]["upper"],
+                            "valid_replicates": valid_replicates,
+                        }
+                    )
     return metric_rows, contrast_rows
 
 
@@ -230,15 +239,14 @@ def _patch_rows(paired: list[_PairedShift]) -> list[dict[str, Any]]:
             "slide_id": row.slide_id,
             "hospital_id": row.hospital_id,
         }
-        for model in MODELS:
-            prefix = model.replace("-", "_")
+        for model in row.transitions:
             patch_rows.append(
                 {
                     **shared,
                     "model": model,
-                    "original_error": getattr(row, f"{prefix}_original_error"),
-                    "condition_error": getattr(row, f"{prefix}_condition_error"),
-                    "transition": getattr(row, f"{prefix}_transition"),
+                    "original_error": row.original_errors[model],
+                    "condition_error": row.condition_errors[model],
+                    "transition": row.transitions[model],
                 }
             )
     return patch_rows
@@ -255,6 +263,10 @@ def _write_svg(metric_rows: list[dict[str, Any]], path: Path) -> None:
     modes = sorted({str(row["donor_mode"]) for row in plot_rows})
     if not plot_rows:
         raise ValueError("No pooled validation rows available for the transition figure.")
+    models = tuple(
+        model for model in SUPPORTED_MODELS
+        if any(row["model"] == model for row in plot_rows)
+    )
     width, height = 960, 620
     left, right, top = 90, 900, 100
     dose_values = sorted({float(row["dose"]) for row in plot_rows})
@@ -267,7 +279,8 @@ def _write_svg(metric_rows: list[dict[str, Any]], path: Path) -> None:
         "incorrect_to_correct": "#2e7d32",
         "unchanged": "#1565c0",
     }
-    dashes = {"simclr": "", "cross-hospital": "7,4"}
+    dash_patterns = ("", "7,4", "2,3", "9,3,2,3")
+    dashes = dict(zip(models, dash_patterns, strict=False))
     lines = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">',
         '<rect width="100%" height="100%" fill="white"/>',
@@ -299,7 +312,7 @@ def _write_svg(metric_rows: list[dict[str, Any]], path: Path) -> None:
             ]
         )
         for transition in TRANSITIONS:
-            for model in MODELS:
+            for model in models:
                 selected = sorted(
                     (
                         row
@@ -339,7 +352,7 @@ def _write_svg(metric_rows: list[dict[str, Any]], path: Path) -> None:
     legend_items = [
         (transition, model)
         for transition in TRANSITIONS
-        for model in MODELS
+        for model in models
     ]
     for index, (transition, model) in enumerate(legend_items):
         legend_x = 95 + (index % 3) * 285
@@ -354,7 +367,7 @@ def _write_svg(metric_rows: list[dict[str, Any]], path: Path) -> None:
         )
     lines.extend(
         [
-            '<text x="480" y="580" text-anchor="middle" font-size="11" font-family="sans-serif">Rates use paired patch × donor-draw observations; dashed lines indicate cross-hospital training.</text>',
+            '<text x="480" y="580" text-anchor="middle" font-size="11" font-family="sans-serif">Rates use paired patch × donor-draw observations; line styles distinguish model variants.</text>',
             "</svg>",
         ]
     )
@@ -368,6 +381,7 @@ def run_dose_response_error_transitions(
     donor_modes: tuple[str, ...] = DONOR_MODES,
     bootstrap_replicates: int = 500,
     seed: int = 42,
+    models: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     if not split_names or len(set(split_names)) != len(split_names):
         raise ValueError("Select one or more distinct evaluation splits.")
@@ -382,7 +396,8 @@ def run_dose_response_error_transitions(
     if output_dir.exists():
         raise FileExistsError(f"Refusing to overwrite an existing output directory: {output_dir}")
 
-    paired = _read_paired_shifts(predictions_csv, split_names, donor_modes)
+    paired = _read_paired_shifts(predictions_csv, split_names, donor_modes, models)
+    selected_models = _models_for_shifts(paired)
     metric_rows, contrast_rows = _summary_rows(
         paired,
         split_names,
@@ -410,14 +425,18 @@ def run_dose_response_error_transitions(
     metadata = {
         "analysis": "paired dose-response prediction correctness transitions",
         "input_predictions_csv": str(predictions_csv),
-        "models": list(MODELS),
+        "models": list(selected_models),
+        "contrasts": [
+            _contrast_name(left, right)
+            for left, right in _model_pairs(selected_models)
+        ],
         "primary_split": "validation",
         "test_interpretation": "descriptive_only",
         "donor_modes": list(donor_modes),
         "estimand": (
             "fraction of paired patch-by-donor-draw observations with each "
             "original-to-counterfactual correctness transition, plus counterfactual "
-            "error rate; paired contrast is cross-hospital minus SimCLR"
+            "error rate; each paired contrast is the right-hand model minus the left-hand model"
         ),
         "classification_threshold": 0.5,
         "bootstrap_replicates": bootstrap_replicates,
@@ -430,8 +449,8 @@ def run_dose_response_error_transitions(
             "donor modes, doses, and paired model contrasts within each split."
         ),
         "pairing": (
-            "SimCLR and cross-hospital rows share source patch, donor hospital, "
-            "donor replicate, donor sample/slide, dose, label, and held-out slide."
+            "Selected models share source patch, donor hospital, donor replicate, "
+            "donor sample/slide, dose, label, and held-out slide."
         ),
         "uncertainty_scope": (
             "Within-split slide-sampling uncertainty, conditional on selected patches "
@@ -481,6 +500,12 @@ def main() -> None:
         choices=DONOR_MODES,
         default=list(DONOR_MODES),
     )
+    parser.add_argument(
+        "--models",
+        nargs="+",
+        choices=SUPPORTED_MODELS,
+        help="Optional aligned model variants; defaults to all supported variants in the input.",
+    )
     parser.add_argument("--bootstrap-replicates", type=int, default=500)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
@@ -491,6 +516,7 @@ def main() -> None:
         donor_modes=tuple(args.donor_modes),
         bootstrap_replicates=args.bootstrap_replicates,
         seed=args.seed,
+        models=None if args.models is None else tuple(args.models),
     )
     print(f"Dose-response error transitions saved to {args.output_dir}")
     print(f"Primary split: {metadata['primary_split']}")

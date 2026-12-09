@@ -12,15 +12,20 @@ from context_swap.dose_response_comparison import run_dose_response_comparison
 from context_swap.signed_context_response import run_signed_context_response
 
 
-def _write_predictions(path: Path) -> list[dict[str, object]]:
+def _write_predictions(
+    path: Path,
+    models: tuple[str, ...] = ("simclr", "cross-hospital"),
+) -> list[dict[str, object]]:
     rows: list[dict[str, object]] = []
     originals = ((0, 0.2), (0, 0.3), (1, 0.7), (1, 0.8))
     signed_shifts = {
+        "baseline": (0.08, -0.08, 0.06, -0.06),
         "simclr": (0.10, -0.10, 0.10, -0.10),
         "cross-hospital": (0.20, -0.20, 0.05, -0.05),
+        "cross-hospital-balanced": (0.04, -0.04, 0.03, -0.03),
     }
     for split, heldout_hospital in (("validation", 1), ("test", 2)):
-        for model in ("simclr", "cross-hospital"):
+        for model in models:
             for sample_id, (label, original_probability) in enumerate(originals):
                 slide_id = 10 + sample_id // 2
                 rows.append(
@@ -236,4 +241,38 @@ def test_shared_pair_reader_keeps_absolute_and_signed_shifts(
     )
     assert float(full_dose["simclr_mean_abs_probability_change"]) == pytest.approx(
         0.1
+    )
+
+
+def test_signed_context_response_includes_balanced_model_contrasts(
+    tmp_path: Path,
+) -> None:
+    predictions_csv = tmp_path / "predictions.csv"
+    models = (
+        "baseline",
+        "simclr",
+        "cross-hospital",
+        "cross-hospital-balanced",
+    )
+    _write_predictions(predictions_csv, models=models)
+    output_dir = tmp_path / "signed"
+
+    metadata = run_signed_context_response(
+        predictions_csv,
+        output_dir,
+        split_names=("validation",),
+        donor_modes=("random",),
+        bootstrap_replicates=10,
+    )
+
+    assert "cross_hospital_balanced_minus_baseline" in metadata["contrasts"]
+    assert "cross_hospital_balanced_minus_cross_hospital" in metadata["contrasts"]
+    with (output_dir / "signed_context_response.csv").open(
+        newline="", encoding="utf-8"
+    ) as metrics_file:
+        rows = list(csv.DictReader(metrics_file))
+    assert any(
+        row["model"] == "cross_hospital_balanced_minus_cross_hospital"
+        and row["metric"] == "mean_signed_shift"
+        for row in rows
     )

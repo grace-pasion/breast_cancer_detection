@@ -20,6 +20,7 @@ def _write_predictions(
     misaligned_donor: bool = False,
     missing_donor: bool = False,
     donor_specific: bool = False,
+    models: tuple[str, ...] = ("simclr", "cross-hospital"),
 ) -> None:
     labels = (0, 1, 0, 1)
     original_probabilities = (0.9, 0.9, 0.1, 0.1)
@@ -28,7 +29,7 @@ def _write_predictions(
         writer = csv.DictWriter(output_file, fieldnames=PREDICTION_FIELDS)
         writer.writeheader()
         for split, source_hospital in (("validation", 1), ("test", 2)):
-            for model in ("simclr", "cross-hospital"):
+            for model in models:
                 for sample_id, (label, original_probability) in enumerate(
                     zip(labels, original_probabilities, strict=True), start=1
                 ):
@@ -275,3 +276,44 @@ def test_donor_instability_audit_detects_donor_specific_and_conditional_signal(
         "insufficient_class_variation",
     }
     assert metadata["training_or_model_inference"] is False
+
+
+def test_context_analyses_accept_cross_hospital_balanced_variant(
+    tmp_path: Path,
+) -> None:
+    predictions_csv = tmp_path / "predictions.csv"
+    models = (
+        "baseline",
+        "simclr",
+        "cross-hospital",
+        "cross-hospital-balanced",
+    )
+    _write_predictions(predictions_csv, models=models)
+
+    instability_dir = tmp_path / "instability-balanced"
+    instability_metadata = run_context_instability(
+        predictions_csv,
+        instability_dir,
+        split_names=("validation",),
+        bootstrap_replicates=10,
+    )
+    assert instability_metadata["models"] == list(models)
+    with (instability_dir / "instability_metrics.csv").open(
+        newline="", encoding="utf-8"
+    ) as metrics_file:
+        instability_rows = list(csv.DictReader(metrics_file))
+    assert any(row["model"] == "cross-hospital-balanced" for row in instability_rows)
+
+    audit_dir = tmp_path / "donor-audit-balanced"
+    audit_metadata = run_donor_instability_audit(
+        predictions_csv,
+        audit_dir,
+        split_names=("validation",),
+        bootstrap_replicates=10,
+    )
+    assert audit_metadata["models"] == list(models)
+    with (audit_dir / "donor_instability_metrics.csv").open(
+        newline="", encoding="utf-8"
+    ) as metrics_file:
+        audit_rows = list(csv.DictReader(metrics_file))
+    assert any(row["model"] == "cross-hospital-balanced" for row in audit_rows)

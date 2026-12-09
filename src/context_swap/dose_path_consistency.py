@@ -15,8 +15,11 @@ import numpy as np
 from context_swap.dose_response import _slide_bootstrap_weights
 from context_swap.dose_response_comparison import (
     DONOR_MODES,
-    MODELS,
     SPLITS,
+    SUPPORTED_MODELS,
+    _contrast_name,
+    _model_pairs,
+    _models_for_shifts,
     _PairedShift,
     _read_paired_shifts,
 )
@@ -31,10 +34,6 @@ METRICS = (
     "nonmonotone_fraction",
     "zero_response_fraction",
 )
-MODEL_FIELDS = {
-    "simclr": "simclr_signed_change",
-    "cross-hospital": "cross_hospital_signed_change",
-}
 SUMMARY_FIELDS = (
     "split",
     "split_role",
@@ -117,8 +116,7 @@ class _PairedTrajectory:
     max_dose: float
     max_actual_context_fraction: float
     dose_count: int
-    simclr: _PathMetrics
-    cross_hospital: _PathMetrics
+    models: dict[str, _PathMetrics]
 
 
 def _path_metrics(values: np.ndarray) -> _PathMetrics:
@@ -190,21 +188,22 @@ def _make_trajectories(
                 max_dose=rows[-1].dose,
                 max_actual_context_fraction=rows[-1].actual_context_fraction,
                 dose_count=len(rows),
-                simclr=_path_metrics(
-                    np.asarray(
-                        [row.simclr_signed_change for row in rows], dtype=np.float64
+                models={
+                    model: _path_metrics(
+                        np.asarray(
+                            [row.signed_changes[model] for row in rows],
+                            dtype=np.float64,
+                        )
                     )
-                ),
-                cross_hospital=_path_metrics(
-                    np.asarray(
-                        [row.cross_hospital_signed_change for row in rows],
-                        dtype=np.float64,
-                    )
-                ),
+                    for model in _models_for_shifts(rows)
+                },
             )
         )
-        for model, field in MODEL_FIELDS.items():
-            values = np.asarray([getattr(row, field) for row in rows], dtype=np.float64)
+        for model in _models_for_shifts(rows):
+            values = np.asarray(
+                [row.signed_changes[model] for row in rows],
+                dtype=np.float64,
+            )
             for row, value in zip(rows, values, strict=True):
                 dose_rows.append(
                     {
@@ -233,11 +232,10 @@ def _trajectory_metric_values(
     model: str,
     metric: str,
 ) -> np.ndarray:
-    if model not in MODELS:
+    if model not in paths[0].models:
         raise ValueError(f"Unsupported model: {model}")
     if metric not in METRICS:
         raise ValueError(f"Unsupported path metric: {metric}")
-    path_field = "simclr" if model == "simclr" else "cross_hospital"
     metric_field = {
         "mean_total_variation": "total_variation",
         "mean_absolute_endpoint_shift": "endpoint_absolute_shift",
@@ -248,7 +246,7 @@ def _trajectory_metric_values(
         "zero_response_fraction": "zero_response",
     }[metric]
     values = [
-        getattr(getattr(path, path_field), metric_field)
+        getattr(path.models[model], metric_field)
         for path in paths
     ]
     return np.asarray(
@@ -281,62 +279,55 @@ def _bootstrap_group(
         [slide_index[(path.hospital_id, path.slide_id)] for path in paths],
         dtype=np.int64,
     )
+    models = tuple(paths[0].models)
+    pairs = _model_pairs(models)
     model_values = {
         model: {
             metric: _trajectory_metric_values(paths, model, metric)
             for metric in METRICS
         }
-        for model in MODELS
+        for model in models
     }
-
     estimates: dict[str, dict[str, float | None]] = {
-        model: {} for model in (*MODELS, "cross_hospital_minus_simclr")
+        entity: {} for entity in (*models, *(_contrast_name(left, right) for left, right in pairs))
     }
     for metric in METRICS:
         weights = np.ones(len(paths), dtype=np.float64)
-        values_by_entity = {
-            model: model_values[model][metric] for model in MODELS
-        }
-        left_values, right_values = (
-            values_by_entity["simclr"],
-            values_by_entity["cross-hospital"],
-        )
-        common_valid = np.isfinite(left_values) & np.isfinite(right_values)
-        difference_values = np.full(len(paths), np.nan, dtype=np.float64)
-        difference_values[common_valid] = (
-            right_values[common_valid] - left_values[common_valid]
-        )
-        values_by_entity["cross_hospital_minus_simclr"] = difference_values
-        for entity, values in values_by_entity.items():
-            estimates[entity][metric] = _metric_value(values, weights)
+        for model in models:
+            estimates[model][metric] = _metric_value(model_values[model][metric], weights)
+        for left, right in pairs:
+            left_values = model_values[left][metric]
+            right_values = model_values[right][metric]
+            common_valid = np.isfinite(left_values) & np.isfinite(right_values)
+            differences = np.full(len(paths), np.nan, dtype=np.float64)
+            differences[common_valid] = right_values[common_valid] - left_values[common_valid]
+            estimates[_contrast_name(left, right)][metric] = _metric_value(
+                differences,
+                weights,
+            )
 
     distributions: dict[str, dict[str, list[float]]] = {
         entity: {metric: [] for metric in METRICS}
-        for entity in (*MODELS, "cross_hospital_minus_simclr")
+        for entity in estimates
     }
     for replicate in slide_weights:
         weights = replicate[indices].astype(np.float64, copy=False)
         if weights.sum() == 0:
             continue
         for metric in METRICS:
-            left_values, right_values = (
-                model_values["simclr"][metric],
-                model_values["cross-hospital"][metric],
-            )
-            common_valid = np.isfinite(left_values) & np.isfinite(right_values)
-            difference_values = np.full(len(paths), np.nan, dtype=np.float64)
-            difference_values[common_valid] = (
-                right_values[common_valid] - left_values[common_valid]
-            )
-            values_by_entity = {
-                "simclr": left_values,
-                "cross-hospital": right_values,
-                "cross_hospital_minus_simclr": difference_values,
-            }
-            for entity, values in values_by_entity.items():
-                value = _metric_value(values, weights)
+            for model in models:
+                value = _metric_value(model_values[model][metric], weights)
                 if value is not None and math.isfinite(value):
-                    distributions[entity][metric].append(value)
+                    distributions[model][metric].append(value)
+            for left, right in pairs:
+                left_values = model_values[left][metric]
+                right_values = model_values[right][metric]
+                common_valid = np.isfinite(left_values) & np.isfinite(right_values)
+                differences = np.full(len(paths), np.nan, dtype=np.float64)
+                differences[common_valid] = right_values[common_valid] - left_values[common_valid]
+                value = _metric_value(differences, weights)
+                if value is not None and math.isfinite(value):
+                    distributions[_contrast_name(left, right)][metric].append(value)
 
     intervals: dict[str, dict[str, dict[str, float | None]]] = {}
     for entity, metrics in distributions.items():
@@ -442,7 +433,7 @@ def _write_svg(rows: list[dict[str, Any]], output_path: Path) -> None:
         and row["donor_hospital"] == "all"
         and row["label_group"] == "all"
         and row["metric"] == "nonmonotone_fraction"
-        and row["model"] in MODELS
+        and row["model"] in SUPPORTED_MODELS
     ]
     if not plot_rows:
         raise ValueError("No validation non-monotonicity summaries are available.")
@@ -450,7 +441,16 @@ def _write_svg(rows: list[dict[str, Any]], output_path: Path) -> None:
     width, height = 900, 520
     left, right, top, bottom = 105, 850, 90, 405
     y = lambda value: bottom - float(value) * (bottom - top)
-    colors = {"simclr": "#1565c0", "cross-hospital": "#d84315"}
+    models = tuple(
+        model for model in SUPPORTED_MODELS
+        if any(row["model"] == model for row in plot_rows)
+    )
+    colors = {
+        "baseline": "#1565c0",
+        "simclr": "#ff7f0e",
+        "cross-hospital": "#d84315",
+        "cross-hospital-balanced": "#6a1b9a",
+    }
     lines = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">',
         '<rect width="100%" height="100%" fill="white"/>',
@@ -471,8 +471,11 @@ def _write_svg(rows: list[dict[str, Any]], output_path: Path) -> None:
             '<text x="24" y="250" text-anchor="middle" font-size="13" font-family="sans-serif" transform="rotate(-90 24 250)">Fraction of trajectories</text>',
         ]
     )
-    x_positions = {"simclr": left + 205, "cross-hospital": left + 535}
-    for model in MODELS:
+    x_positions = {
+        model: left + (index + 1) * (right - left) / (len(models) + 1)
+        for index, model in enumerate(models)
+    }
+    for model in models:
         x_center = x_positions[model]
         model_rows = [row for row in plot_rows if row["model"] == model]
         for mode_index, mode in enumerate(modes):
@@ -496,8 +499,10 @@ def _write_svg(rows: list[dict[str, Any]], output_path: Path) -> None:
             )
     lines.extend(
         [
-            f'<text x="{left + 205}" y="{bottom + 50}" text-anchor="middle" font-size="12" font-family="sans-serif">SimCLR</text>',
-            f'<text x="{left + 535}" y="{bottom + 50}" text-anchor="middle" font-size="12" font-family="sans-serif">Cross-hospital</text>',
+            *[
+                f'<text x="{x_positions[model]}" y="{bottom + 50}" text-anchor="middle" font-size="12" font-family="sans-serif">{model.replace("-", " ").title()}</text>'
+                for model in models
+            ],
             '<text x="450" y="495" text-anchor="middle" font-size="11" font-family="sans-serif">Intervals are paired slide-bootstrap 95% percentile intervals; zero-response paths are reported separately.</text>',
             "</svg>",
         ]
@@ -512,6 +517,7 @@ def run_dose_path_consistency(
     donor_modes: tuple[str, ...] = DONOR_MODES,
     bootstrap_replicates: int = 500,
     seed: int = 42,
+    models: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     if not split_names or len(set(split_names)) != len(split_names):
         raise ValueError("Select one or more distinct evaluation splits.")
@@ -526,7 +532,8 @@ def run_dose_path_consistency(
     if output_dir.exists():
         raise FileExistsError(f"Refusing to overwrite an existing output directory: {output_dir}")
 
-    paired_rows = _read_paired_shifts(predictions_csv, split_names, donor_modes)
+    paired_rows = _read_paired_shifts(predictions_csv, split_names, donor_modes, models)
+    selected_models = _models_for_shifts(paired_rows)
     trajectories, dose_rows = _make_trajectories(paired_rows)
     output_dir.mkdir(parents=True)
     summary_rows = _summary_rows(
@@ -544,10 +551,7 @@ def run_dose_path_consistency(
 
     path_rows: list[dict[str, Any]] = []
     for path in trajectories:
-        for model, metrics in (
-            ("simclr", path.simclr),
-            ("cross-hospital", path.cross_hospital),
-        ):
+        for model, metrics in path.models.items():
             path_rows.append(
                 {
                     "split": path.split,
@@ -591,7 +595,11 @@ def run_dose_path_consistency(
     metadata = {
         "analysis": "patch-level dose-response path consistency",
         "input_predictions_csv": str(predictions_csv),
-        "models": list(MODELS),
+        "models": list(selected_models),
+        "contrasts": [
+            _contrast_name(left, right)
+            for left, right in _model_pairs(selected_models)
+        ],
         "primary_split": "validation",
         "test_interpretation": "descriptive_only",
         "donor_modes": list(donor_modes),
@@ -612,7 +620,9 @@ def run_dose_path_consistency(
                 "Sign changes between nonzero adjacent-dose increments; increments "
                 "within the numeric tolerance are ignored."
             ),
-            "paired_contrast": "cross-hospital minus SimCLR for each path metric",
+            "paired_contrast": (
+                "right-hand model minus left-hand model for each path metric"
+            ),
         },
         "path_tolerance": PATH_TOLERANCE,
         "bootstrap_replicates": bootstrap_replicates,
@@ -694,6 +704,12 @@ def main() -> None:
         choices=DONOR_MODES,
         default=list(DONOR_MODES),
     )
+    parser.add_argument(
+        "--models",
+        nargs="+",
+        choices=SUPPORTED_MODELS,
+        help="Optional aligned model variants; defaults to all supported variants in the input.",
+    )
     parser.add_argument("--bootstrap-replicates", type=int, default=500)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
@@ -704,6 +720,7 @@ def main() -> None:
         donor_modes=tuple(args.donor_modes),
         bootstrap_replicates=args.bootstrap_replicates,
         seed=args.seed,
+        models=None if args.models is None else tuple(args.models),
     )
     print(f"Dose-path analysis saved to {args.output_dir}")
     print(f"Primary split: {metadata['primary_split']}")

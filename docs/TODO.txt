@@ -3,7 +3,7 @@
 ## Experiments and analyses
 
 The previously completed study analyses are recorded in
-[EXPERIMENTS.md](./EXPERIMENTS.md). One required follow-up is now pending:
+[EXPERIMENTS.md](./EXPERIMENTS.md). Required follow-ups remain pending:
 
 - [x] Submit the `cross-hospital-balanced` classifier run (replacement Slurm
   job `16209782`; the initial 4h59m job `16209642` was canceled before
@@ -12,14 +12,15 @@ The previously completed study analyses are recorded in
   for job `16209782`.
 - [ ] Record actual epoch and total runtimes for job `16209782`. Its one-day
   Slurm limit is a timeout, not a verified runtime estimate.
-- [ ] Close the analysis-tool support gap before running all follow-ups:
-  make `cross-hospital-balanced` selectable in the fixed model lists or
-  interfaces for `dose_response_comparison`, `signed_context_response`,
+- [x] Add `cross-hospital-balanced` support to the saved-prediction analysis
+  tools `dose_response_comparison`, `signed_context_response`,
   `dose_path_consistency`, `dose_response_error_transitions`,
   `context_instability`, `donor_instability_audit`, and
-  `donor_variability_decomposition`. Preserve existing contrasts and add
+  `donor_variability_decomposition`; preserve existing contrasts and add
   balanced-vs-baseline and balanced-vs-cross-hospital comparisons where
-  appropriate; add focused tests.
+  appropriate. Focused synthetic tests cover all seven tools. This is code
+  support only; the analyses still need to be run on the balanced model's
+  saved predictions after training completes.
 - [ ] Assess `cue_reliance`, `seam_sensitivity`, and `intervention_audit` for
   valid balanced-model use. Extend and run them if their estimands remain
   valid; otherwise record the specific structural reason they are

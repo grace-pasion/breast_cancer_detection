@@ -14,12 +14,21 @@ from context_swap.donor_variability_decomposition import (
 from context_swap.dose_response import PREDICTION_FIELDS
 
 
-def _write_repeated_predictions(path: Path) -> list[dict[str, Any]]:
+def _write_repeated_predictions(
+    path: Path,
+    models: tuple[str, ...] = ("baseline", "cross-hospital"),
+) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     hospital_response = {0: 0.1, 1: 0.4, 3: 0.7}
     draw_response = (0.1, 0.3, 0.5)
-    for model in ("baseline", "cross-hospital"):
-        model_scale = 1.0 if model == "baseline" else 0.5
+    model_scales = {
+        "baseline": 1.0,
+        "simclr": 0.8,
+        "cross-hospital": 0.5,
+        "cross-hospital-balanced": 0.4,
+    }
+    for model in models:
+        model_scale = model_scales[model]
         for sample_id in range(4):
             slide_id = 10 + sample_id // 2
             rows.append(
@@ -236,3 +245,39 @@ def test_rejects_donor_selection_that_changes_across_doses(tmp_path: Path) -> No
             donor_modes=("random",),
             bootstrap_replicates=10,
         )
+
+
+def test_variability_decomposition_includes_balanced_model_contrasts(
+    tmp_path: Path,
+) -> None:
+    predictions_csv = tmp_path / "predictions.csv"
+    models = (
+        "baseline",
+        "simclr",
+        "cross-hospital",
+        "cross-hospital-balanced",
+    )
+    _write_repeated_predictions(predictions_csv, models=models)
+    output_dir = tmp_path / "decomposition-balanced"
+
+    metadata = run_donor_variability_decomposition(
+        predictions_csv,
+        output_dir,
+        donor_modes=("random",),
+        bootstrap_replicates=10,
+    )
+
+    assert metadata["models"] == list(models)
+    assert "cross_hospital_balanced_minus_baseline" in metadata["model_contrasts"]
+    assert "cross_hospital_balanced_minus_cross_hospital" in metadata["model_contrasts"]
+    assert metadata["source_hospitals"] == [4]
+    assert "alternate_fold_validation_hospital" not in metadata
+    contrasts = _read_csv(output_dir / "paired_model_comparisons.csv")
+    assert any(
+        row["contrast"] == "cross_hospital_balanced_minus_baseline"
+        for row in contrasts
+    )
+    assert any(
+        row["contrast"] == "cross_hospital_balanced_minus_cross_hospital"
+        for row in contrasts
+    )

@@ -13,12 +13,12 @@ from sklearn.metrics import roc_auc_score
 from context_swap.context_instability import (
     COMPARISON_FIELDS,
     METRIC_FIELDS,
-    MODELS,
     SPLITS,
     _paired_patches,
     _Patch,
     _summarize_group,
 )
+from context_swap.dose_response_comparison import SUPPORTED_MODELS
 from context_swap.selective_prediction import _group_slide_indices, _sample_slide_weights
 
 CONFIDENCE_BOUNDS = (0.5, 0.6, 0.7, 0.8, 0.9, 1.0)
@@ -207,6 +207,7 @@ def run_donor_instability_audit(
     split_names: tuple[str, ...] = ("validation", "test"),
     bootstrap_replicates: int = 500,
     seed: int = 42,
+    models: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     if not split_names or len(set(split_names)) != len(split_names):
         raise ValueError("Select one or more distinct evaluation splits.")
@@ -217,7 +218,14 @@ def run_donor_instability_audit(
     if output_dir.exists():
         raise FileExistsError(f"Refusing to overwrite an existing output directory: {output_dir}")
 
-    patches, donor_hospitals_by_split = _paired_patches(predictions_csv, split_names)
+    patches, donor_hospitals_by_split = _paired_patches(
+        predictions_csv,
+        split_names,
+        models,
+    )
+    selected_models = tuple(
+        model for model in SUPPORTED_MODELS if any(patch.model == model for patch in patches)
+    )
     metric_rows: list[dict[str, Any]] = []
     comparison_rows: list[dict[str, Any]] = []
     conditional_rows: list[dict[str, Any]] = []
@@ -229,7 +237,7 @@ def run_donor_instability_audit(
         )
         for hospital_id in hospital_ids:
             sample_counts[split][str(hospital_id)] = {}
-            for model_index, model in enumerate(MODELS):
+            for model_index, model in enumerate(selected_models):
                 group = sorted(
                     (
                         patch
@@ -301,7 +309,7 @@ def run_donor_instability_audit(
     metadata = {
         "analysis": "donor-specific context-instability and confidence-miss audit",
         "input_predictions_csv": str(predictions_csv),
-        "models": list(MODELS),
+        "models": list(selected_models),
         "primary_split": "validation",
         "split_roles": split_roles,
         "test_usage": "descriptive only; no model selection or threshold tuning",
@@ -360,6 +368,12 @@ def main() -> None:
         default=["validation", "test"],
         help="Validation is primary; test estimates are descriptive only.",
     )
+    parser.add_argument(
+        "--models",
+        nargs="+",
+        choices=SUPPORTED_MODELS,
+        help="Optional aligned model variants; defaults to all supported variants in the input.",
+    )
     parser.add_argument("--bootstrap-replicates", type=int, default=500)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
@@ -369,6 +383,7 @@ def main() -> None:
         split_names=tuple(args.splits),
         bootstrap_replicates=args.bootstrap_replicates,
         seed=args.seed,
+        models=None if args.models is None else tuple(args.models),
     )
     print(f"Donor-instability audit saved to {args.output_dir}")
     print(f"Primary split: {metadata['primary_split']}")

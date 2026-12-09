@@ -23,6 +23,7 @@ from context_swap.dose_response_error_transitions import (
 def _write_predictions(
     path: Path,
     transitions: bool = False,
+    models: tuple[str, ...] = ("simclr", "cross-hospital"),
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     samples = (
@@ -30,8 +31,20 @@ def _write_predictions(
         if transitions
         else ((0, 0.2), (1, 0.8), (0, 0.3), (1, 0.7))
     )
+    model_shifts = {
+        "baseline": 0.08,
+        "simclr": 0.1,
+        "cross-hospital": 0.05,
+        "cross-hospital-balanced": 0.03,
+    }
+    transition_probabilities = {
+        "baseline": (0.8, 0.2, 0.2, 0.8),
+        "simclr": (0.8, 0.2, 0.2, 0.8),
+        "cross-hospital": (0.3, 0.75, 0.7, 0.3),
+        "cross-hospital-balanced": (0.3, 0.75, 0.7, 0.3),
+    }
     for split, heldout_hospital in (("validation", 1), ("test", 2)):
-        for model in ("simclr", "cross-hospital"):
+        for model in models:
             for sample_id, (label, original_probability) in enumerate(samples):
                 rows.append(
                     {
@@ -55,14 +68,9 @@ def _write_predictions(
                 )
                 for donor_hospital in (0, 3):
                     for dose in (0.0, 0.5, 1.0):
-                        shift = dose * (0.1 if model == "simclr" else 0.05)
+                        shift = dose * model_shifts[model]
                         if transitions and dose == 1.0:
-                            transition_probabilities = (
-                                (0.8, 0.2, 0.2, 0.8)
-                                if model == "simclr"
-                                else (0.3, 0.75, 0.7, 0.3)
-                            )
-                            probability = transition_probabilities[sample_id]
+                            probability = transition_probabilities[model][sample_id]
                         else:
                             probability = (
                                 original_probability + shift
@@ -360,16 +368,20 @@ def test_paired_bootstrap_uses_shared_slide_weights_for_model_difference() -> No
             slide_id=slide_id,
             hospital_id=1,
             label=0,
-            simclr_change=simclr_change,
-            cross_hospital_change=cross_change,
-            simclr_signed_change=simclr_change,
-            cross_hospital_signed_change=cross_change,
-            simclr_transition="unchanged",
-            cross_hospital_transition="unchanged",
-            simclr_original_error=0,
-            cross_hospital_original_error=0,
-            simclr_condition_error=0,
-            cross_hospital_condition_error=0,
+            absolute_changes={
+                "simclr": simclr_change,
+                "cross-hospital": cross_change,
+            },
+            signed_changes={
+                "simclr": simclr_change,
+                "cross-hospital": cross_change,
+            },
+            transitions={
+                "simclr": "unchanged",
+                "cross-hospital": "unchanged",
+            },
+            original_errors={"simclr": 0, "cross-hospital": 0},
+            condition_errors={"simclr": 0, "cross-hospital": 0},
         )
         for sample_id, slide_id, simclr_change, cross_change in (
             (0, 10, 0.1, 0.2),
@@ -479,6 +491,69 @@ def test_error_transitions_report_paired_rates_and_slide_bootstrap(
     ElementTree.parse(output_dir / "dose_response_error_transitions.svg")
     saved_metadata = json.loads((output_dir / "run_metadata.json").read_text())
     assert saved_metadata["row_counts"]["patches"] == len(patches)
+
+
+def test_balanced_model_comparisons_are_included_in_saved_prediction_analyses(
+    tmp_path: Path,
+) -> None:
+    predictions_csv = tmp_path / "predictions.csv"
+    models = (
+        "baseline",
+        "simclr",
+        "cross-hospital",
+        "cross-hospital-balanced",
+    )
+    _write_predictions(predictions_csv, models=models)
+
+    dose_output = tmp_path / "dose-comparison"
+    dose_metadata = run_dose_response_comparison(
+        predictions_csv,
+        dose_output,
+        donor_modes=("random",),
+        bootstrap_replicates=10,
+    )
+    assert "cross_hospital_balanced_minus_baseline" in dose_metadata["contrasts"]
+    assert "cross_hospital_balanced_minus_cross_hospital" in dose_metadata["contrasts"]
+    dose_rows = list(
+        csv.DictReader(
+            (dose_output / "paired_dose_response.csv").open(
+                newline="", encoding="utf-8"
+            )
+        )
+    )
+    dose_row = next(
+        row
+        for row in dose_rows
+        if row["split"] == "validation"
+        and row["donor_hospital"] == "all"
+        and row["dose"] == "1.0"
+    )
+    assert float(dose_row["cross_hospital_balanced_minus_baseline"]) == pytest.approx(
+        -0.05
+    )
+    assert float(dose_row["cross_hospital_balanced_minus_cross_hospital"]) == pytest.approx(
+        -0.02
+    )
+
+    transition_output = tmp_path / "error-transitions"
+    transition_metadata = run_dose_response_error_transitions(
+        predictions_csv,
+        transition_output,
+        donor_modes=("random",),
+        bootstrap_replicates=10,
+    )
+    assert "cross_hospital_balanced_minus_baseline" in transition_metadata["contrasts"]
+    contrasts = list(
+        csv.DictReader(
+            (transition_output / "paired_error_transition_contrasts.csv").open(
+                newline="", encoding="utf-8"
+            )
+        )
+    )
+    assert any(
+        row["contrast"] == "cross_hospital_balanced_minus_cross_hospital"
+        for row in contrasts
+    )
 
 
 def test_error_transitions_reject_incomplete_donor_dose_condition(

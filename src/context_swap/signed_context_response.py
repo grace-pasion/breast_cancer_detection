@@ -13,8 +13,11 @@ import numpy as np
 from context_swap.dose_response import _slide_bootstrap_weights
 from context_swap.dose_response_comparison import (
     DONOR_MODES,
-    MODELS,
     SPLITS,
+    SUPPORTED_MODELS,
+    _contrast_name,
+    _model_pairs,
+    _models_for_shifts,
     _PairedShift,
     _read_paired_shifts,
 )
@@ -26,10 +29,6 @@ METRICS = (
     "zero_shift_fraction",
     "directional_consistency_fraction",
 )
-MODEL_FIELDS = {
-    "simclr": "simclr_signed_change",
-    "cross-hospital": "cross_hospital_signed_change",
-}
 SIGN_TOLERANCE = 1e-12
 OUTPUT_FIELDS = (
     "split",
@@ -118,32 +117,31 @@ def _bootstrap_group(
         [slide_index[(row.hospital_id, row.slide_id)] for row in rows],
         dtype=np.int64,
     )
+    models = _models_for_shifts(rows)
     model_values = {
-        model: np.asarray(
-            [getattr(row, field) for row in rows],
-            dtype=np.float64,
-        )
-        for model, field in MODEL_FIELDS.items()
+        model: np.asarray([row.signed_changes[model] for row in rows], dtype=np.float64)
+        for model in models
     }
     estimates = {
         model: _metric_values(values, np.ones(len(values), dtype=np.float64))
         for model, values in model_values.items()
     }
-    estimates["cross_hospital_minus_simclr"] = {
-        metric: (
-            None
-            if estimates["cross-hospital"][metric] is None
-            or estimates["simclr"][metric] is None
-            else float(
-                estimates["cross-hospital"][metric]
-                - estimates["simclr"][metric]
+    pairs = _model_pairs(models)
+    contrasts = {
+        _contrast_name(left, right): {
+            metric: (
+                None
+                if estimates[left][metric] is None or estimates[right][metric] is None
+                else float(estimates[right][metric] - estimates[left][metric])
             )
-        )
-        for metric in METRICS
+            for metric in METRICS
+        }
+        for left, right in pairs
     }
+    estimates.update(contrasts)
     distributions: dict[str, dict[str, list[float]]] = {
         entity: {metric: [] for metric in METRICS}
-        for entity in (*MODELS, "cross_hospital_minus_simclr")
+        for entity in (*models, *contrasts)
     }
     for replicate in slide_weights:
         weights = replicate[indices].astype(np.float64, copy=False)
@@ -153,18 +151,19 @@ def _bootstrap_group(
             model: _metric_values(values, weights)
             for model, values in model_values.items()
         }
-        by_model["cross_hospital_minus_simclr"] = {
-            metric: (
-                None
-                if by_model["cross-hospital"][metric] is None
-                or by_model["simclr"][metric] is None
-                else float(
-                    by_model["cross-hospital"][metric]
-                    - by_model["simclr"][metric]
-                )
-            )
-            for metric in METRICS
-        }
+        by_model.update(
+            {
+                _contrast_name(left, right): {
+                    metric: (
+                        None
+                        if by_model[left][metric] is None or by_model[right][metric] is None
+                        else float(by_model[right][metric] - by_model[left][metric])
+                    )
+                    for metric in METRICS
+                }
+                for left, right in pairs
+            }
+        )
         for entity, metrics in by_model.items():
             for metric, value in metrics.items():
                 if value is not None and math.isfinite(value):
@@ -300,8 +299,7 @@ def _write_svg(rows: list[dict[str, Any]], output_path: Path) -> None:
 def _patch_rows(rows: list[_PairedShift]) -> list[dict[str, Any]]:
     output: list[dict[str, Any]] = []
     for row in rows:
-        for model, field in MODEL_FIELDS.items():
-            signed = float(getattr(row, field))
+        for model, signed in row.signed_changes.items():
             output.append(
                 {
                     "split": row.split,
@@ -333,6 +331,7 @@ def run_signed_context_response(
     donor_modes: tuple[str, ...] = DONOR_MODES,
     bootstrap_replicates: int = 500,
     seed: int = 42,
+    models: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     if not split_names or len(set(split_names)) != len(split_names):
         raise ValueError("Select one or more distinct evaluation splits.")
@@ -347,7 +346,8 @@ def run_signed_context_response(
     if output_dir.exists():
         raise FileExistsError(f"Refusing to overwrite an existing output directory: {output_dir}")
 
-    paired = _read_paired_shifts(predictions_csv, split_names, donor_modes)
+    paired = _read_paired_shifts(predictions_csv, split_names, donor_modes, models)
+    selected_models = _models_for_shifts(paired)
     output_dir.mkdir(parents=True)
     metric_rows: list[dict[str, Any]] = []
     for split_name in split_names:
@@ -421,7 +421,11 @@ def run_signed_context_response(
     metadata = {
         "analysis": "signed probability response to context replacement",
         "input_predictions_csv": str(predictions_csv),
-        "models": list(MODELS),
+        "models": list(selected_models),
+        "contrasts": [
+            _contrast_name(left, right)
+            for left, right in _model_pairs(selected_models)
+        ],
         "primary_split": "validation",
         "test_interpretation": "descriptive_only",
         "donor_modes": list(donor_modes),
@@ -431,8 +435,8 @@ def run_signed_context_response(
             "increase tumor probability."
         ),
         "paired_contrast": (
-            "cross-hospital minus SimCLR for each metric, using the same source "
-            "patches and slide-bootstrap weights"
+            "right-hand model minus left-hand model for each metric, using the "
+            "same source patches and slide-bootstrap weights"
         ),
         "metrics": list(METRICS),
         "direction_tolerance": SIGN_TOLERANCE,
@@ -453,7 +457,7 @@ def run_signed_context_response(
         ),
         "training_or_model_inference": False,
         "alignment_checks": [
-            "paired original and counterfactual predictions for both models",
+            "paired original and counterfactual predictions for every selected model",
             "aligned source sample, label, slide, and held-out hospital metadata",
             "identical donor selections across models and doses",
             "complete source-patch coverage and matching donor/dose grids",
@@ -513,6 +517,12 @@ def main() -> None:
         choices=DONOR_MODES,
         default=list(DONOR_MODES),
     )
+    parser.add_argument(
+        "--models",
+        nargs="+",
+        choices=SUPPORTED_MODELS,
+        help="Optional aligned model variants; defaults to all supported variants in the input.",
+    )
     parser.add_argument("--bootstrap-replicates", type=int, default=500)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
@@ -523,6 +533,7 @@ def main() -> None:
         donor_modes=tuple(args.donor_modes),
         bootstrap_replicates=args.bootstrap_replicates,
         seed=args.seed,
+        models=None if args.models is None else tuple(args.models),
     )
     print(f"Signed context-response analysis saved to {args.output_dir}")
     print(f"Primary split: {metadata['primary_split']}")

@@ -59,9 +59,10 @@ on the combined bundle, with output paths and findings recorded here:
 - [ ] Run the applicable dose-response derivatives for the balanced model:
   paired dose-response comparisons, signed context response, dose-path
   consistency, error transitions, context instability, donor instability,
-  and donor-hospital versus donor-patch variability decomposition. Some
-  current derivative tools have fixed model lists; their support for this
-  condition must be added before these items can be marked complete.
+  and donor-hospital versus donor-patch variability decomposition. These
+  seven tools now accept `cross-hospital-balanced` and report paired contrasts
+  against the existing conditions where applicable. This is implementation
+  support only; the analyses are still pending saved predictions.
 - [ ] Run the training-only representation probes on the balanced classifier
   checkpoint and compare with baseline and `cross-hospital`.
 - [ ] Assess whether the existing cue-reliance, seam-sensitivity, and

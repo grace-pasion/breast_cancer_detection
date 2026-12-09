@@ -15,10 +15,19 @@ from context_swap.dose_path_consistency import (
 from context_swap.dose_response import PREDICTION_FIELDS
 
 
-def _write_predictions(path: Path) -> list[dict[str, object]]:
+def _write_predictions(
+    path: Path,
+    models: tuple[str, ...] = ("simclr", "cross-hospital"),
+) -> list[dict[str, object]]:
     rows: list[dict[str, object]] = []
     originals = ((0, 0.2), (1, 0.8), (0, 0.3), (1, 0.7))
     shifts = {
+        "baseline": (
+            (0.0, 0.08, 0.16),
+            (0.0, 0.10, 0.04),
+            (0.0, 0.0, 0.0),
+            (0.0, 0.0, 0.0),
+        ),
         "simclr": (
             (0.0, 0.1, 0.2),
             (0.0, 0.15, 0.05),
@@ -31,9 +40,15 @@ def _write_predictions(path: Path) -> list[dict[str, object]]:
             (0.0, 0.0, 0.0),
             (0.0, 0.0, 0.0),
         ),
+        "cross-hospital-balanced": (
+            (0.0, 0.03, 0.06),
+            (0.0, 0.04, 0.02),
+            (0.0, 0.0, 0.0),
+            (0.0, 0.0, 0.0),
+        ),
     }
     for split, heldout_hospital in (("validation", 1), ("test", 2)):
-        for model in ("simclr", "cross-hospital"):
+        for model in models:
             for sample_id, (label, original_probability) in enumerate(originals):
                 slide_id = 10 + sample_id // 2
                 rows.append(
@@ -233,3 +248,37 @@ def test_dose_path_analysis_rejects_nonincreasing_actual_context_fraction(
             donor_modes=("random",),
             bootstrap_replicates=10,
         )
+
+
+def test_dose_path_analysis_includes_balanced_model_contrasts(
+    tmp_path: Path,
+) -> None:
+    predictions_csv = tmp_path / "predictions.csv"
+    models = (
+        "baseline",
+        "simclr",
+        "cross-hospital",
+        "cross-hospital-balanced",
+    )
+    _write_predictions(predictions_csv, models=models)
+    output_dir = tmp_path / "dose-path"
+
+    metadata = run_dose_path_consistency(
+        predictions_csv,
+        output_dir,
+        split_names=("validation",),
+        donor_modes=("random",),
+        bootstrap_replicates=10,
+    )
+
+    assert "cross_hospital_balanced_minus_baseline" in metadata["contrasts"]
+    assert "cross_hospital_balanced_minus_cross_hospital" in metadata["contrasts"]
+    with (output_dir / "dose_path_metrics.csv").open(
+        newline="", encoding="utf-8"
+    ) as metrics_file:
+        rows = list(csv.DictReader(metrics_file))
+    assert any(
+        row["model"] == "cross_hospital_balanced_minus_cross_hospital"
+        and row["metric"] == "mean_total_variation"
+        for row in rows
+    )

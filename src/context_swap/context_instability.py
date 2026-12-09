@@ -13,6 +13,10 @@ from typing import Any
 import numpy as np
 
 from context_swap.dose_response import PREDICTION_FIELDS
+from context_swap.dose_response_comparison import (
+    SUPPORTED_MODELS,
+    _select_models,
+)
 from context_swap.selective_prediction import (
     COVERAGES,
     _group_slide_indices,
@@ -23,7 +27,6 @@ from context_swap.selective_prediction import (
     _weighted_selective_statistics,
 )
 
-MODELS = ("simclr", "cross-hospital")
 SPLITS = ("validation", "test")
 RANKINGS = ("confidence", "instability", "random")
 METRIC_FIELDS = (
@@ -71,7 +74,12 @@ PATCH_FIELDS = (
     "donor_context_count",
     "donor_hospitals",
 )
-MODEL_COLORS = {"simclr": "#ff7f0e", "cross-hospital": "#2ca02c"}
+MODEL_COLORS = {
+    "baseline": "#1565c0",
+    "simclr": "#ff7f0e",
+    "cross-hospital": "#d84315",
+    "cross-hospital-balanced": "#6a1b9a",
+}
 
 
 @dataclass(frozen=True)
@@ -147,7 +155,7 @@ def _read_dose_response(
             raise ValueError(f"{predictions_csv} is missing required dose-response columns.")
         for line_number, row in enumerate(reader, start=2):
             model, split = row["model"], row["split"]
-            if model not in MODELS or split not in splits:
+            if model not in SUPPORTED_MODELS or split not in splits:
                 continue
             mode = row["donor_mode"]
             if mode == "original":
@@ -223,8 +231,11 @@ def _read_dose_response(
 def _paired_patches(
     predictions_csv: Path,
     split_names: tuple[str, ...],
+    models: tuple[str, ...] | None = None,
 ) -> tuple[list[_Patch], dict[str, list[int]]]:
     sources, contexts = _read_dose_response(predictions_csv, split_names)
+    available_models = {key[0] for key in sources} & {key[0] for key in contexts}
+    selected_models = _select_models(available_models, models)
     patches: list[_Patch] = []
     donor_hospitals_by_split: dict[str, list[int]] = {}
     for split in split_names:
@@ -234,9 +245,13 @@ def _paired_patches(
                 for (source_model, source_split, hospital_id, sample_id) in sources
                 if source_model == model and source_split == split
             }
-            for model in MODELS
+            for model in selected_models
         }
-        if not source_sets["simclr"] or source_sets["simclr"] != source_sets["cross-hospital"]:
+        reference_model = selected_models[0]
+        reference_source_set = source_sets[reference_model]
+        if not reference_source_set or any(
+            sample_set != reference_source_set for sample_set in source_sets.values()
+        ):
             raise ValueError(f"Original predictions are missing or unaligned for {split}.")
         context_sets = {
             model: {
@@ -244,17 +259,18 @@ def _paired_patches(
                 for key in contexts
                 if key[0] == model and key[1] == split
             }
-            for model in MODELS
+            for model in selected_models
         }
-        if not context_sets["simclr"] or context_sets["simclr"] != context_sets["cross-hospital"]:
+        reference_context_set = context_sets[reference_model]
+        if not reference_context_set or any(
+            context_set != reference_context_set for context_set in context_sets.values()
+        ):
             raise ValueError(f"Full-replacement donor predictions are missing or unaligned for {split}.")
 
         model_draws: dict[tuple[int, int], set[tuple[int, int]]] = defaultdict(set)
         contexts_by_patch: dict[tuple[str, int, int, int], list[_Context]] = defaultdict(list)
-        for key in sorted(context_sets["simclr"]):
+        for key in sorted(reference_context_set):
             hospital_id, sample_id, donor_hospital, donor_replicate = key
-            simclr_context = contexts[("simclr", split, *key)]
-            cross_context = contexts[("cross-hospital", split, *key)]
             common = (
                 "hospital_id",
                 "sample_id",
@@ -265,15 +281,16 @@ def _paired_patches(
                 "donor_sample_id",
                 "donor_slide_id",
             )
-            if any(
-                getattr(simclr_context, field) != getattr(cross_context, field)
-                for field in common
-            ):
-                raise ValueError(f"Model donor contexts are not paired for {split} sample {sample_id}.")
-            for model, context in (
-                ("simclr", simclr_context),
-                ("cross-hospital", cross_context),
-            ):
+            reference_context = contexts[(reference_model, split, *key)]
+            for model in selected_models:
+                context = contexts[(model, split, *key)]
+                if any(
+                    getattr(reference_context, field) != getattr(context, field)
+                    for field in common
+                ):
+                    raise ValueError(
+                        f"Model donor contexts are not paired for {split} sample {sample_id}."
+                    )
                 source = sources.get((model, split, hospital_id, sample_id))
                 if source is None or (
                     source.slide_id != context.slide_id or source.label != context.label
@@ -282,15 +299,15 @@ def _paired_patches(
                 contexts_by_patch[(model, hospital_id, sample_id, context.donor_hospital)].append(context)
             model_draws[(hospital_id, sample_id)].add((donor_hospital, donor_replicate))
 
-        hospitals = sorted({key[2] for key in context_sets["simclr"]})
+        hospitals = sorted({key[2] for key in reference_context_set})
         if len(hospitals) < 2:
             raise ValueError(f"At least two donor hospitals are required for instability in {split}.")
-        source_hospitals = {hospital_id for hospital_id, _ in source_sets["simclr"]}
+        source_hospitals = {hospital_id for hospital_id, _ in reference_source_set}
         if source_hospitals.intersection(hospitals):
             raise ValueError(f"Source hospitals cannot also be donor hospitals in {split}.")
         donor_hospitals_by_split[split] = hospitals
         expected_draws: dict[tuple[int, int], set[tuple[int, int]]] = {}
-        for hospital_id, sample_id in source_sets["simclr"]:
+        for hospital_id, sample_id in reference_source_set:
             draws = model_draws[(hospital_id, sample_id)]
             donor_ids = {donor_hospital for donor_hospital, _ in draws}
             if donor_ids != set(hospitals):
@@ -304,7 +321,7 @@ def _paired_patches(
         if any(len(draw_sets) != 1 for draw_sets in draw_sets_by_hospital.values()):
             raise ValueError(f"Donor contexts must be consistent across source patches in {split}.")
 
-        for model in MODELS:
+        for model in selected_models:
             for hospital_id, sample_id in sorted(source_sets[model]):
                 source = sources[(model, split, hospital_id, sample_id)]
                 sample_contexts = [
@@ -546,6 +563,9 @@ def _summarize_group(
 
 
 def _write_risk_coverage_svg(path: Path, rows: list[dict[str, Any]]) -> None:
+    models = tuple(
+        model for model in SUPPORTED_MODELS if any(row["model"] == model for row in rows)
+    )
     panels = sorted(
         {
             (str(row["split"]), int(row["hospital_id"]))
@@ -597,7 +617,7 @@ def _write_risk_coverage_svg(path: Path, rows: list[dict[str, Any]]) -> None:
                 f'<text x="{panel_x + 10}" y="{top + plot_height / 2}" text-anchor="middle" font-size="11" transform="rotate(-90 {panel_x + 10} {top + plot_height / 2})">Selective error rate</text>',
             )
         )
-        for model in MODELS:
+        for model in models:
             for ranking in RANKINGS:
                 curve = sorted(
                     (
@@ -646,7 +666,7 @@ def _write_risk_coverage_svg(path: Path, rows: list[dict[str, Any]]) -> None:
                     )
                 )
     legend_y = height - 31
-    legend_items = [(model, ranking) for model in MODELS for ranking in RANKINGS]
+    legend_items = [(model, ranking) for model in models for ranking in RANKINGS]
     total_width = len(legend_items) * 124
     legend_x = (width - total_width) / 2
     for index, (model, ranking) in enumerate(legend_items):
@@ -675,6 +695,7 @@ def run_context_instability(
     split_names: tuple[str, ...] = ("validation", "test"),
     bootstrap_replicates: int = 500,
     seed: int = 42,
+    models: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     if not split_names or len(set(split_names)) != len(split_names):
         raise ValueError("Select one or more distinct evaluation splits.")
@@ -684,7 +705,10 @@ def run_context_instability(
         raise ValueError("Bootstrap replicates must be positive and seed non-negative.")
     if output_dir.exists():
         raise FileExistsError(f"Refusing to overwrite an existing output directory: {output_dir}")
-    patches, donor_hospitals = _paired_patches(predictions_csv, split_names)
+    patches, donor_hospitals = _paired_patches(predictions_csv, split_names, models)
+    selected_models = tuple(
+        model for model in SUPPORTED_MODELS if any(patch.model == model for patch in patches)
+    )
     metric_rows: list[dict[str, Any]] = []
     comparison_rows: list[dict[str, Any]] = []
     group_counts: dict[str, dict[str, dict[str, int]]] = {}
@@ -693,7 +717,7 @@ def run_context_instability(
         hospital_ids = sorted({patch.hospital_id for patch in patches if patch.split == split})
         for hospital_id in hospital_ids:
             group_counts[split][str(hospital_id)] = {}
-            for model in MODELS:
+            for model in selected_models:
                 group = sorted(
                     (
                         patch
@@ -748,7 +772,7 @@ def run_context_instability(
     metadata = {
         "analysis": "context-instability selective prediction",
         "input_predictions_csv": str(predictions_csv),
-        "models": list(MODELS),
+        "models": list(selected_models),
         "primary_split": "validation",
         "test_usage": "descriptive only; no model selection or threshold tuning",
         "split_roles": role_by_split,
@@ -801,6 +825,12 @@ def main() -> None:
         default=["validation", "test"],
         help="Validation is primary; test estimates are descriptive only.",
     )
+    parser.add_argument(
+        "--models",
+        nargs="+",
+        choices=SUPPORTED_MODELS,
+        help="Optional aligned model variants; defaults to all supported variants in the input.",
+    )
     parser.add_argument("--bootstrap-replicates", type=int, default=500)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
@@ -810,6 +840,7 @@ def main() -> None:
         split_names=tuple(args.splits),
         bootstrap_replicates=args.bootstrap_replicates,
         seed=args.seed,
+        models=None if args.models is None else tuple(args.models),
     )
     print(f"Context-instability analysis saved to {args.output_dir}")
     print(f"Primary split: {metadata['primary_split']}")
