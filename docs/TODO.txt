@@ -8,6 +8,21 @@ The previously completed study analyses are recorded in
 - [x] Submit the `cross-hospital-balanced` classifier run (Slurm job
   `16209642`; completion and artifacts still need verification).
 - [ ] Verify successful training/evaluation and the expected output artifacts.
+- [ ] Record the actual runtime for job `16209642`. Its 4h59m Slurm limit is
+  only a timeout, not a verified runtime estimate; use the epoch timings and
+  final Slurm elapsed time before claiming it fits a five-hour budget.
+- [ ] Close the analysis-tool support gap before running all follow-ups:
+  make `cross-hospital-balanced` selectable in the fixed model lists or
+  interfaces for `dose_response_comparison`, `signed_context_response`,
+  `dose_path_consistency`, `dose_response_error_transitions`,
+  `context_instability`, `donor_instability_audit`, and
+  `donor_variability_decomposition`. Preserve existing contrasts and add
+  balanced-vs-baseline and balanced-vs-cross-hospital comparisons where
+  appropriate; add focused tests.
+- [ ] Assess `cue_reliance`, `seam_sensitivity`, and `intervention_audit` for
+  valid balanced-model use. Extend and run them if their estimands remain
+  valid; otherwise record the specific structural reason they are
+  inapplicable.
 - [ ] Complete every applicable analysis in the mandatory checklist at the
   top of [EXPERIMENTS.md](./EXPERIMENTS.md), including support for the new
   condition in any applicable analysis tool with a fixed model list.
