@@ -7,3 +7,5 @@ Date,Hours,Activity
 12/3,3,"Designed follow-up experiments; added directional context-bias, projection-strength frontier, and seam-sensitivity analyses; organized research docs and documented, pinned I-JEPA recovery provenance."
 12/4,2,"Implemented and tested fold-wise interaction analysis; ran validation comparison and documented missing conditions."
 12/6,7,"Designed the cross-hospital analysis layout; implemented and ran slide-held-out representation probes and validation-to-test calibration transfer; documented results and limitations."
+12/7,2,"Added paired dose-response comparisons with slide-cluster uncertainty; implemented context-instability risk analysis and a donor-specific instability audit."
+12/8,5,"Designed the hospital-balanced classifier follow-up experiment and Slurm workflow; extended saved-prediction, intervention, dose-response, and operating-point analyses; added closeout tracking and a tested analysis-completeness checker."
