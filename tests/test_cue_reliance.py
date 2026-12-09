@@ -92,6 +92,8 @@ def test_cue_analysis_writes_paired_validation_artifacts_without_test_access(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    selected_models = cue_reliance.SUPPORTED_MODELS
+    assert cue_reliance._select_models(None) == cue_reliance.MODELS
     run_dir = tmp_path / "run"
     run_dir.mkdir()
     splits = _official_splits()
@@ -125,6 +127,7 @@ def test_cue_analysis_writes_paired_validation_artifacts_without_test_access(
         device_name="cpu",
         bootstrap_replicates=10,
         seed=42,
+        models=selected_models,
     )
 
     with (output_dir / "predictions.csv").open(newline="") as file:
@@ -135,9 +138,10 @@ def test_cue_analysis_writes_paired_validation_artifacts_without_test_access(
         changes = list(csv.DictReader(file))
     saved_metadata = json.loads((output_dir / "run_metadata.json").read_text())
 
-    assert len(predictions) == 4 * len(cue_reliance.MODELS) * len(cue_reliance.CONDITIONS)
-    assert len(metrics) == len(cue_reliance.MODELS) * len(cue_reliance.CONDITIONS) * 4
-    assert len(changes) == len(cue_reliance.MODELS) * 2 * 4
+    assert len(predictions) == 4 * len(selected_models) * len(cue_reliance.CONDITIONS)
+    assert len(metrics) == len(selected_models) * len(cue_reliance.CONDITIONS) * 4
+    assert len(changes) == len(selected_models) * 2 * 4
+    assert {row["model"] for row in predictions} == set(selected_models)
     assert {row["split"] for row in predictions} == {"validation"}
     assert {row["condition"] for row in predictions} == set(cue_reliance.CONDITIONS)
     assert len({(row["model"], row["condition"], row["sample_id"]) for row in predictions}) == len(
@@ -145,6 +149,8 @@ def test_cue_analysis_writes_paired_validation_artifacts_without_test_access(
     )
     assert metadata["training_performed"] is False
     assert metadata["test_split_used"] is False
+    assert metadata["models"] == list(selected_models)
+    assert metadata["non_factorial_models"] == ["cross-hospital-balanced"]
     assert saved_metadata["analysis_seed"] == 42
     assert (output_dir / "error_transitions.csv").is_file()
     assert (output_dir / "slide_error_transitions.csv").is_file()

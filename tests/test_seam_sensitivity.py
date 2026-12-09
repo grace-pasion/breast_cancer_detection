@@ -117,6 +117,8 @@ def test_seam_analysis_writes_aligned_paired_outputs(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    selected_models = seam_sensitivity.SUPPORTED_MODELS
+    assert seam_sensitivity._select_models(None) == seam_sensitivity.MODELS
     splits = _splits()
     run_dir = tmp_path / "run"
     run_dir.mkdir()
@@ -154,6 +156,7 @@ def test_seam_analysis_writes_aligned_paired_outputs(
         device_name="cpu",
         bootstrap_replicates=10,
         seed=42,
+        models=selected_models,
     )
 
     with (output_dir / "predictions.csv").open(newline="") as file:
@@ -164,13 +167,16 @@ def test_seam_analysis_writes_aligned_paired_outputs(
         changes = list(csv.DictReader(file))
     saved_metadata = json.loads((output_dir / "run_metadata.json").read_text())
 
-    assert len(predictions) == 4 * 2 * len(seam_sensitivity.MODELS) * len(
+    assert len(predictions) == 4 * 2 * len(selected_models) * len(
         seam_sensitivity.CONDITIONS
     )
-    assert len(metrics) == len(seam_sensitivity.MODELS) * len(seam_sensitivity.CONDITIONS) * 4
-    assert len(changes) == len(seam_sensitivity.MODELS) * 5 * 4
+    assert len(metrics) == len(selected_models) * len(seam_sensitivity.CONDITIONS) * 4
+    assert len(changes) == len(selected_models) * 5 * 4
+    assert {row["model"] for row in predictions} == set(selected_models)
     assert metadata["training_performed"] is False
     assert metadata["test_split_used"] is False
+    assert metadata["models"] == list(selected_models)
+    assert metadata["non_factorial_models"] == ["cross-hospital-balanced"]
     assert saved_metadata["analysis_seed"] == 42
     assert (output_dir / "seam_sensitivity.svg").is_file()
     ElementTree.parse(output_dir / "seam_sensitivity.svg")

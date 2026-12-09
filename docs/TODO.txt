@@ -21,10 +21,12 @@ The previously completed study analyses are recorded in
   appropriate. Focused synthetic tests cover all seven tools. This is code
   support only; the analyses still need to be run on the balanced model's
   saved predictions after training completes.
-- [ ] Assess `cue_reliance`, `seam_sensitivity`, and `intervention_audit` for
-  valid balanced-model use. Extend and run them if their estimands remain
-  valid; otherwise record the specific structural reason they are
-  inapplicable.
+- [x] Add `cross-hospital-balanced` selection to `cue_reliance`,
+  `seam_sensitivity`, and `intervention_audit`. These estimate intervention
+  condition changes within each model, so the balanced classifier is included
+  as a separate non-factorial diagnostic rather than a new projection-factorial
+  cell. Focused tests cover balanced-model output; the analyses still need to
+  run after training completes.
 - [ ] Complete every applicable analysis in the mandatory checklist at the
   top of [EXPERIMENTS.md](./EXPERIMENTS.md), including support for the new
   condition in any applicable analysis tool with a fixed model list.

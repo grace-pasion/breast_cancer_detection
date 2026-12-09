@@ -4,6 +4,7 @@ import argparse
 import csv
 import html
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,7 @@ MODELS = (
     "cross-hospital-frozen",
     "cross-hospital-hospital-projected",
 )
+SUPPORTED_MODELS = (*MODELS, "cross-hospital-balanced")
 CONDITIONS = (
     "original",
     "center_only",
@@ -66,6 +68,23 @@ PREDICTION_FIELDS = (
 )
 
 
+def _select_models(models: tuple[str, ...] | None) -> tuple[str, ...]:
+    if models is None:
+        return MODELS
+    if not models or len(set(models)) != len(models):
+        raise ValueError("Select one or more distinct model variants.")
+    unsupported = set(models) - set(SUPPORTED_MODELS)
+    if unsupported:
+        raise ValueError(f"Unsupported model variants: {sorted(unsupported)}.")
+    requested = set(models)
+    return tuple(model for model in SUPPORTED_MODELS if model in requested)
+
+
+def _models_in_rows(rows: list[dict[str, Any]]) -> tuple[str, ...]:
+    present = {str(row["model"]) for row in rows}
+    return tuple(model for model in SUPPORTED_MODELS if model in present)
+
+
 def _prediction_probabilities(
     model: torch.nn.Module,
     images: list[torch.Tensor],
@@ -95,7 +114,7 @@ def _error_transition(original_error: int, condition_error: int) -> str:
 
 def _assert_prediction_alignment(rows: list[dict[str, Any]]) -> None:
     references: dict[int, list[tuple[int, int, int, int, int]]] = {}
-    for model in MODELS:
+    for model in _models_in_rows(rows):
         for condition in CONDITIONS:
             for donor_hospital in sorted(
                 {int(row["donor_hospital"]) for row in rows}
@@ -211,11 +230,12 @@ def _write_metrics(
     seed: int,
 ) -> list[dict[str, Any]]:
     _assert_prediction_alignment(rows)
+    models = _models_in_rows(rows)
     donor_hospitals = sorted({int(row["donor_hospital"]) for row in rows})
     reference_rows = [
         row
         for row in rows
-        if row["model"] == MODELS[0]
+        if row["model"] == models[0]
         and row["condition"] == "original"
         and int(row["donor_hospital"]) == donor_hospitals[0]
     ]
@@ -232,7 +252,7 @@ def _write_metrics(
     bootstrap: dict[
         tuple[str, str, int], dict[str, list[float | None]]
     ] = {}
-    for model in MODELS:
+    for model in models:
         for condition in CONDITIONS:
             for donor_hospital in donor_hospitals:
                 selected = [
@@ -294,7 +314,7 @@ def _write_metrics(
     with (output_dir / "audit_metrics.csv").open("w", newline="") as file:
         writer = csv.DictWriter(file, fieldnames=metric_fields)
         writer.writeheader()
-        for model in MODELS:
+        for model in models:
             for condition in CONDITIONS:
                 for donor_hospital in donor_hospitals:
                     key = (model, condition, donor_hospital)
@@ -330,7 +350,7 @@ def _write_metrics(
     with (output_dir / "paired_changes.csv").open("w", newline="") as file:
         writer = csv.DictWriter(file, fieldnames=paired_fields)
         writer.writeheader()
-        for model in MODELS:
+        for model in models:
             for donor_hospital in donor_hospitals:
                 reference_key = (model, "original", donor_hospital)
                 for condition in CONDITIONS[1:]:
@@ -369,7 +389,11 @@ def _write_metrics(
 
 
 def _write_svg(output_path: Path, metric_rows: list[dict[str, Any]]) -> None:
-    width, height = 1200, 780
+    models = _models_in_rows(metric_rows)
+    panel_rows = math.ceil(len(models) / 2)
+    width = 1200
+    legend_y = 72 + panel_rows * 330 + 20
+    height = legend_y + 38
     colors = {0: "#2b6cb0", 3: "#c05621", 4: "#2f855a"}
     conditions = list(CONDITIONS)
     labels = {
@@ -392,7 +416,7 @@ def _write_svg(output_path: Path, metric_rows: list[dict[str, Any]]) -> None:
             'font-size="19">Matched context interventions on the official validation split</text>'
         ),
     ]
-    for model_index, model in enumerate(MODELS):
+    for model_index, model in enumerate(models):
         column, row_index = model_index % 2, model_index // 2
         left, top = 80 + column * 580, 72 + row_index * 330
         plot_left, plot_top = left + 52, top + 32
@@ -465,7 +489,6 @@ def _write_svg(output_path: Path, metric_rows: list[dict[str, Any]]) -> None:
             f'{plot_top + plot_height / 2:.1f})" font-family="sans-serif" font-size="11">'
             "Validation AUROC (slide-bootstrap 95% CI)</text>"
         )
-    legend_y = 752
     for index, donor_hospital in enumerate(sorted(colors)):
         x = 420 + index * 130
         pieces.extend(
@@ -483,7 +506,7 @@ def _write_svg(output_path: Path, metric_rows: list[dict[str, Any]]) -> None:
     pieces.extend(
         (
             (
-                '<text x="600" y="770" text-anchor="middle" font-family="sans-serif" '
+                f'<text x="600" y="{legend_y + 18}" text-anchor="middle" font-family="sans-serif" '
                 'font-size="10">Mean-filled views are artificial perturbations; intervals '
                 'describe sampled-slide uncertainty only.</text>'
             ),
@@ -502,6 +525,7 @@ def run_intervention_audit(
     device_name: str = "auto",
     bootstrap_replicates: int = 500,
     seed: int = 42,
+    models: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """Compare cue masks and context-swap seams on identical validation pairs."""
     if sample_count < 0:
@@ -517,7 +541,8 @@ def run_intervention_audit(
     if not run_dir.is_dir():
         raise FileNotFoundError(f"Run directory does not exist: {run_dir}")
 
-    checkpoints = {name: _find_checkpoint(run_dir, name) for name in MODELS}
+    selected_models = _select_models(models)
+    checkpoints = {name: _find_checkpoint(run_dir, name) for name in selected_models}
     training_seeds: dict[str, int] = {}
     for model_name, (checkpoint_path, checkpoint) in checkpoints.items():
         if checkpoint.get("variant") != model_name:
@@ -527,7 +552,7 @@ def run_intervention_audit(
         training_seeds[model_name] = int(checkpoint["seed"])
     if len(set(training_seeds.values())) != 1:
         raise ValueError("Intervention audit checkpoints have different training seeds.")
-    training_seed = training_seeds[MODELS[0]]
+    training_seed = training_seeds[selected_models[0]]
 
     splits = load_camelyon17(data_dir, download=False)
     _validate_official_split(splits)
@@ -538,7 +563,14 @@ def run_intervention_audit(
 
     metadata: dict[str, Any] = {
         "analysis": "matched cue-mask and context-swap intervention audit",
-        "models": list(MODELS),
+        "models": list(selected_models),
+        "non_factorial_models": [
+            model for model in selected_models if model == "cross-hospital-balanced"
+        ],
+        "model_comparison_scope": (
+            "Intervention-condition contrasts are estimated within each model; "
+            "the balanced classifier is not a projection-factorial cell."
+        ),
         "checkpoints": {
             model_name: str(path) for model_name, (path, _) in checkpoints.items()
         },
@@ -692,6 +724,12 @@ def main() -> None:
     parser.add_argument("--device", default="auto")
     parser.add_argument("--bootstrap-replicates", type=int, default=500)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--models",
+        nargs="+",
+        choices=SUPPORTED_MODELS,
+        help="Checkpoint variants to analyze; defaults to the original four projection-study models.",
+    )
     args = parser.parse_args()
     metadata = run_intervention_audit(
         args.data_dir,
@@ -702,6 +740,7 @@ def main() -> None:
         device_name=args.device,
         bootstrap_replicates=args.bootstrap_replicates,
         seed=args.seed,
+        models=None if args.models is None else tuple(args.models),
     )
     print(json.dumps(metadata, indent=2, sort_keys=True))
 

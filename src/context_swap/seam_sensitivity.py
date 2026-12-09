@@ -29,6 +29,7 @@ from context_swap.mechanism import (
 from context_swap.train import _resolve_device
 
 MODELS = ("simclr-frozen", "cross-hospital-frozen")
+SUPPORTED_MODELS = (*MODELS, "cross-hospital-balanced")
 CONDITIONS = ("original", "hard_swap", "feather_4px", "feather_8px")
 FEATHER_WIDTHS = {"feather_4px": 4, "feather_8px": 8}
 METRICS = ("auroc", "auprc", "brier_score", "mean_abs_probability_change")
@@ -50,6 +51,23 @@ PREDICTION_FIELDS = (
     "probability",
     "abs_probability_change",
 )
+
+
+def _select_models(models: tuple[str, ...] | None) -> tuple[str, ...]:
+    if models is None:
+        return MODELS
+    if not models or len(set(models)) != len(models):
+        raise ValueError("Select one or more distinct model variants.")
+    unsupported = set(models) - set(SUPPORTED_MODELS)
+    if unsupported:
+        raise ValueError(f"Unsupported model variants: {sorted(unsupported)}.")
+    requested = set(models)
+    return tuple(model for model in SUPPORTED_MODELS if model in requested)
+
+
+def _models_in_rows(rows: list[dict[str, Any]]) -> tuple[str, ...]:
+    present = {str(row["model"]) for row in rows}
+    return tuple(model for model in SUPPORTED_MODELS if model in present)
 
 
 @dataclass(frozen=True)
@@ -223,7 +241,7 @@ def _paired_identity(row: dict[str, Any]) -> tuple[int, int, int]:
 
 def _assert_prediction_alignment(rows: list[dict[str, Any]]) -> None:
     reference: list[tuple[int, int, int]] | None = None
-    for model in MODELS:
+    for model in _models_in_rows(rows):
         for condition in CONDITIONS:
             identities = [
                 _paired_identity(row)
@@ -250,8 +268,9 @@ def _write_metrics(
     seed: int,
 ) -> list[dict[str, Any]]:
     _assert_prediction_alignment(rows)
+    models = _models_in_rows(rows)
     reference_rows = [
-        row for row in rows if row["model"] == MODELS[0] and row["condition"] == CONDITIONS[0]
+        row for row in rows if row["model"] == models[0] and row["condition"] == CONDITIONS[0]
     ]
     slides = np.asarray([int(row["slide_id"]) for row in reference_rows], dtype=np.int64)
     labels = np.asarray([int(row["label"]) for row in reference_rows], dtype=np.int64)
@@ -262,7 +281,7 @@ def _write_metrics(
 
     point: dict[str, dict[str, dict[str, float | None]]] = {}
     bootstrap: dict[str, dict[str, dict[str, list[float | None]]]] = {}
-    for model in MODELS:
+    for model in models:
         point[model] = {}
         bootstrap[model] = {}
         for condition in CONDITIONS:
@@ -314,7 +333,7 @@ def _write_metrics(
         )
         writer = csv.DictWriter(file, fieldnames=fields)
         writer.writeheader()
-        for model in MODELS:
+        for model in models:
             for condition in CONDITIONS:
                 for metric in METRICS:
                     summary = _percentile_summary(
@@ -354,7 +373,7 @@ def _write_metrics(
         )
         writer = csv.DictWriter(file, fieldnames=fields)
         writer.writeheader()
-        for model in MODELS:
+        for model in models:
             for reference, comparison in comparison_conditions:
                 for metric in METRICS:
                     estimate_values = [
@@ -393,10 +412,15 @@ def _write_metrics(
 
 
 def _write_svg(output_path: Path, metric_rows: list[dict[str, Any]]) -> None:
+    models = _models_in_rows(metric_rows)
     width, height = 960, 520
     left, top, plot_width, plot_height = 100, 50, 790, 340
     conditions = list(CONDITIONS)
-    colors = {MODELS[0]: "#2b6cb0", MODELS[1]: "#c05621"}
+    colors = {
+        "simclr-frozen": "#2b6cb0",
+        "cross-hospital-frozen": "#c05621",
+        "cross-hospital-balanced": "#6a1b9a",
+    }
     x_positions = np.linspace(left + 45, left + plot_width - 45, len(conditions))
     pieces = [
         (
@@ -449,7 +473,7 @@ def _write_svg(output_path: Path, metric_rows: list[dict[str, Any]]) -> None:
             f'<text x="{x:.1f}" y="{top + plot_height + 24}" text-anchor="middle" '
             f'font-family="sans-serif" font-size="12">{condition_labels[condition]}</text>'
         )
-    for model_index, model in enumerate(MODELS):
+    for model_index, model in enumerate(models):
         points: list[str] = []
         for condition_index, condition in enumerate(conditions):
             row = next(
@@ -464,7 +488,7 @@ def _write_svg(output_path: Path, metric_rows: list[dict[str, Any]]) -> None:
             )
             if row is None or row["estimate"] is None:
                 continue
-            x = x_positions[condition_index] + (model_index - 0.5) * 12
+            x = x_positions[condition_index] + (model_index - (len(models) - 1) / 2) * 12
             y = top + plot_height * (1 - float(row["estimate"]))
             lower = row["ci_95_lower"]
             upper = row["ci_95_upper"]
@@ -484,7 +508,7 @@ def _write_svg(output_path: Path, metric_rows: list[dict[str, Any]]) -> None:
                 f'<polyline points="{" ".join(points)}" fill="none" '
                 f'stroke="{colors[model]}" stroke-width="2"/>'
             )
-    for index, model in enumerate(MODELS):
+    for index, model in enumerate(models):
         y = top + plot_height + 65 + index * 22
         pieces.extend(
             (
@@ -511,6 +535,7 @@ def run_seam_sensitivity(
     device_name: str = "auto",
     bootstrap_replicates: int = 500,
     seed: int | None = None,
+    models: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """Compare hard and feathered context swaps on paired validation inputs."""
     if sample_count < 0:
@@ -524,8 +549,9 @@ def run_seam_sensitivity(
     if not run_dir.is_dir():
         raise FileNotFoundError(f"Run directory does not exist: {run_dir}")
 
+    selected_models = _select_models(models)
     checkpoints: dict[str, tuple[Path, dict[str, Any]]] = {
-        model_name: _find_checkpoint(run_dir, model_name) for model_name in MODELS
+        model_name: _find_checkpoint(run_dir, model_name) for model_name in selected_models
     }
     training_seeds: dict[str, int] = {}
     for model_name, (checkpoint_path, checkpoint) in checkpoints.items():
@@ -536,7 +562,7 @@ def run_seam_sensitivity(
         training_seeds[model_name] = int(checkpoint["seed"])
     if len(set(training_seeds.values())) != 1:
         raise ValueError("SimCLR and cross-hospital checkpoints have different training seeds.")
-    training_seed = training_seeds[MODELS[0]]
+    training_seed = training_seeds[selected_models[0]]
     analysis_seed = training_seed if seed is None else seed
     if analysis_seed < 0:
         raise ValueError("Analysis seed must be non-negative.")
@@ -567,7 +593,14 @@ def run_seam_sensitivity(
 
     metadata: dict[str, Any] = {
         "analysis": "paired seam-sensitivity inference",
-        "models": list(MODELS),
+        "models": list(selected_models),
+        "non_factorial_models": [
+            model for model in selected_models if model == "cross-hospital-balanced"
+        ],
+        "model_comparison_scope": (
+            "Seam-condition contrasts are estimated within each model; "
+            "the balanced classifier is not a projection-factorial cell."
+        ),
         "checkpoints": {
             model_name: str(path) for model_name, (path, _) in checkpoints.items()
         },
@@ -697,6 +730,12 @@ def main() -> None:
     parser.add_argument("--device", default="auto")
     parser.add_argument("--bootstrap-replicates", type=int, default=500)
     parser.add_argument("--seed", type=int)
+    parser.add_argument(
+        "--models",
+        nargs="+",
+        choices=SUPPORTED_MODELS,
+        help="Checkpoint variants to analyze; defaults to SimCLR-frozen and cross-hospital-frozen.",
+    )
     args = parser.parse_args()
     metadata = run_seam_sensitivity(
         args.data_dir,
@@ -707,6 +746,7 @@ def main() -> None:
         device_name=args.device,
         bootstrap_replicates=args.bootstrap_replicates,
         seed=args.seed,
+        models=None if args.models is None else tuple(args.models),
     )
     print(json.dumps(metadata, indent=2, sort_keys=True))
 

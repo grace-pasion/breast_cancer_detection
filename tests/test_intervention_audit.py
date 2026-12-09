@@ -101,6 +101,8 @@ def test_intervention_audit_writes_paired_validation_artifacts(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    selected_models = intervention_audit.SUPPORTED_MODELS
+    assert intervention_audit._select_models(None) == intervention_audit.MODELS
     run_dir = tmp_path / "run"
     run_dir.mkdir()
     splits = _FakeSplits()
@@ -138,6 +140,7 @@ def test_intervention_audit_writes_paired_validation_artifacts(
         device_name="cpu",
         bootstrap_replicates=10,
         seed=42,
+        models=selected_models,
     )
 
     with (output_dir / "predictions.csv").open(newline="") as file:
@@ -150,28 +153,31 @@ def test_intervention_audit_writes_paired_validation_artifacts(
 
     expected_prediction_count = (
         4
-        * len(intervention_audit.MODELS)
+        * len(selected_models)
         * len(intervention_audit.CONDITIONS)
         * 3
     )
     assert len(predictions) == expected_prediction_count
-    assert len(metrics) == len(intervention_audit.MODELS) * len(
+    assert len(metrics) == len(selected_models) * len(
         intervention_audit.CONDITIONS
     ) * 3 * len(intervention_audit.METRICS)
-    assert len(changes) == len(intervention_audit.MODELS) * 5 * 3 * len(
+    assert len(changes) == len(selected_models) * 5 * 3 * len(
         intervention_audit.METRICS
     )
+    assert {row["model"] for row in predictions} == set(selected_models)
     assert {row["split"] for row in predictions} == {"validation"}
     assert {row["condition"] for row in predictions} == set(intervention_audit.CONDITIONS)
     assert {int(row["donor_hospital"]) for row in predictions} == {0, 3, 4}
     assert metadata["training_performed"] is False
     assert metadata["test_split_used"] is False
+    assert metadata["models"] == list(selected_models)
+    assert metadata["non_factorial_models"] == ["cross-hospital-balanced"]
     assert saved_metadata["sample_count"] == 4
     assert saved_metadata["paired_source_donor_count"] == 12
     assert (output_dir / "intervention_audit.svg").is_file()
     ElementTree.parse(output_dir / "intervention_audit.svg")
 
-    for model in intervention_audit.MODELS:
+    for model in selected_models:
         for condition in intervention_audit.CONDITIONS:
             for donor_hospital in (0, 3, 4):
                 group = [

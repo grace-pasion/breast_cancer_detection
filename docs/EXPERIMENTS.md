@@ -65,10 +65,11 @@ on the combined bundle, with output paths and findings recorded here:
   support only; the analyses are still pending saved predictions.
 - [ ] Run the training-only representation probes on the balanced classifier
   checkpoint and compare with baseline and `cross-hospital`.
-- [ ] Assess whether the existing cue-reliance, seam-sensitivity, and
-  intervention-audit workflows can include this condition without changing
-  their estimands. If they can, run them; otherwise record the specific
-  structural limitation rather than implying coverage.
+- [ ] Run cue reliance, seam sensitivity, and intervention audit on the
+  balanced classifier. All three now accept `cross-hospital-balanced` via
+  `--models`; it is analyzed as a separate model's intervention response, not
+  as another cell in the four-model projection factorial. These are inference
+  analyses only; outputs remain pending.
 
 The original four-condition projection-by-pretraining interaction is not an
 estimand for this new condition: it is not one of that factorial design's

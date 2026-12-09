@@ -27,6 +27,7 @@ MODELS = (
     "cross-hospital-frozen",
     "cross-hospital-hospital-projected",
 )
+SUPPORTED_MODELS = (*MODELS, "cross-hospital-balanced")
 CONDITIONS = ("original", "center_only", "context_only")
 METRICS = ("auroc", "auprc", "brier_score", "mean_abs_probability_change")
 ERROR_TRANSITIONS = (
@@ -36,6 +37,23 @@ ERROR_TRANSITIONS = (
     "unchanged_incorrect",
 )
 ERROR_THRESHOLD = 0.5
+
+
+def _select_models(models: tuple[str, ...] | None) -> tuple[str, ...]:
+    if models is None:
+        return MODELS
+    if not models or len(set(models)) != len(models):
+        raise ValueError("Select one or more distinct model variants.")
+    unsupported = set(models) - set(SUPPORTED_MODELS)
+    if unsupported:
+        raise ValueError(f"Unsupported model variants: {sorted(unsupported)}.")
+    requested = set(models)
+    return tuple(model for model in SUPPORTED_MODELS if model in requested)
+
+
+def _models_in_rows(rows: list[dict[str, Any]]) -> tuple[str, ...]:
+    present = {str(row["model"]) for row in rows}
+    return tuple(model for model in SUPPORTED_MODELS if model in present)
 
 PREDICTION_FIELDS = (
     "model",
@@ -115,7 +133,7 @@ def _validate_official_split(splits: CamelyonSplits) -> None:
 
 def _validate_prediction_alignment(rows: list[dict[str, Any]]) -> None:
     reference: list[tuple[int, int, int, int]] | None = None
-    for model in MODELS:
+    for model in _models_in_rows(rows):
         for condition in CONDITIONS:
             selected = [
                 row for row in rows if row["model"] == model and row["condition"] == condition
@@ -218,8 +236,9 @@ def _write_metric_outputs(
     seed: int,
 ) -> list[dict[str, Any]]:
     _validate_prediction_alignment(rows)
+    models = _models_in_rows(rows)
     reference = [
-        row for row in rows if row["model"] == MODELS[0] and row["condition"] == "original"
+        row for row in rows if row["model"] == models[0] and row["condition"] == "original"
     ]
     labels = np.asarray([int(row["label"]) for row in reference], dtype=np.int64)
     slides = np.asarray([int(row["slide_id"]) for row in reference], dtype=np.int64)
@@ -230,7 +249,7 @@ def _write_metric_outputs(
 
     point: dict[str, dict[str, dict[str, float | None]]] = {}
     bootstrap: dict[str, dict[str, dict[str, list[float | None]]]] = {}
-    for model in MODELS:
+    for model in models:
         point[model] = {}
         bootstrap[model] = {}
         for condition in CONDITIONS:
@@ -285,7 +304,7 @@ def _write_metric_outputs(
         )
         writer = csv.DictWriter(file, fieldnames=fields)
         writer.writeheader()
-        for model in MODELS:
+        for model in models:
             for condition in CONDITIONS:
                 for metric in METRICS:
                     summary = _percentile_summary(
@@ -318,7 +337,7 @@ def _write_metric_outputs(
         )
         writer = csv.DictWriter(file, fieldnames=fields)
         writer.writeheader()
-        for model in MODELS:
+        for model in models:
             for condition in CONDITIONS[1:]:
                 for metric in METRICS:
                     reference_value = point[model]["original"][metric]
@@ -413,15 +432,17 @@ def _write_error_transition_outputs(output_dir: Path, rows: list[dict[str, Any]]
 
 
 def _write_svg(output_path: Path, metric_rows: list[dict[str, Any]]) -> None:
+    models = _models_in_rows(metric_rows)
     width, height = 1000, 610
     left, top, plot_width, plot_height = 105, 55, 820, 390
     conditions = ("original", "center_only", "context_only")
     labels = {"original": "Original", "center_only": "Center only", "context_only": "Context only"}
     colors = {
-        MODELS[0]: "#2b6cb0",
-        MODELS[1]: "#63b3ed",
-        MODELS[2]: "#c05621",
-        MODELS[3]: "#ed8936",
+        "simclr-frozen": "#2b6cb0",
+        "simclr-hospital-projected": "#63b3ed",
+        "cross-hospital-frozen": "#c05621",
+        "cross-hospital-hospital-projected": "#ed8936",
+        "cross-hospital-balanced": "#6a1b9a",
     }
     x_positions = np.linspace(left + 70, left + plot_width - 70, len(conditions))
     pieces = [
@@ -468,7 +489,7 @@ def _write_svg(output_path: Path, metric_rows: list[dict[str, Any]]) -> None:
             f'<text x="{x:.1f}" y="{top + plot_height + 24}" text-anchor="middle" '
             f'font-family="sans-serif" font-size="13">{labels[condition]}</text>'
         )
-    for model_index, model in enumerate(MODELS):
+    for model_index, model in enumerate(models):
         points: list[str] = []
         for condition_index, condition in enumerate(conditions):
             row = next(
@@ -483,7 +504,7 @@ def _write_svg(output_path: Path, metric_rows: list[dict[str, Any]]) -> None:
             )
             if row is None or row["estimate"] is None:
                 continue
-            x = x_positions[condition_index] + (model_index - (len(MODELS) - 1) / 2) * 11
+            x = x_positions[condition_index] + (model_index - (len(models) - 1) / 2) * 11
             y = top + plot_height * (1 - float(row["estimate"]))
             lower, upper = row["ci_95_lower"], row["ci_95_upper"]
             if lower is not None and upper is not None:
@@ -500,7 +521,7 @@ def _write_svg(output_path: Path, metric_rows: list[dict[str, Any]]) -> None:
                 f'<polyline points="{" ".join(points)}" fill="none" '
                 f'stroke="{colors[model]}" stroke-width="2"/>'
             )
-    for index, model in enumerate(MODELS):
+    for index, model in enumerate(models):
         x = left + 55 + (index % 2) * 390
         y = top + plot_height + 65 + (index // 2) * 24
         pieces.append(
@@ -533,6 +554,7 @@ def run_cue_reliance(
     device_name: str = "auto",
     bootstrap_replicates: int = 500,
     seed: int | None = None,
+    models: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """Evaluate tumor-cue reliance on paired official-validation views without training."""
     if sample_count < 0:
@@ -546,7 +568,8 @@ def run_cue_reliance(
     if not run_dir.is_dir():
         raise FileNotFoundError(f"Run directory does not exist: {run_dir}")
 
-    checkpoints = {model: _find_checkpoint(run_dir, model) for model in MODELS}
+    selected_models = _select_models(models)
+    checkpoints = {model: _find_checkpoint(run_dir, model) for model in selected_models}
     training_seeds: dict[str, int] = {}
     for model_name, (_, checkpoint) in checkpoints.items():
         if checkpoint.get("variant") != model_name:
@@ -557,7 +580,7 @@ def run_cue_reliance(
         training_seeds[model_name] = model_seed
     if len(set(training_seeds.values())) != 1:
         raise ValueError("Primary cue-reliance checkpoints have different training seeds.")
-    training_seed = training_seeds[MODELS[0]]
+    training_seed = training_seeds[selected_models[0]]
     analysis_seed = training_seed if seed is None else seed
     if analysis_seed < 0:
         raise ValueError("Analysis seed must be non-negative.")
@@ -643,7 +666,14 @@ def run_cue_reliance(
     _write_svg(output_dir / "cue_reliance.svg", metric_rows)
     metadata: dict[str, Any] = {
         "analysis": "official-split cue-reliance inference",
-        "models": list(MODELS),
+        "models": list(selected_models),
+        "non_factorial_models": [
+            model for model in selected_models if model == "cross-hospital-balanced"
+        ],
+        "model_comparison_scope": (
+            "Condition contrasts are estimated within each model. "
+            "The balanced classifier is not a cell in the four-model projection factorial."
+        ),
         "conditions": {
             "original": "unmodified validation image",
             "center_only": (
@@ -716,6 +746,12 @@ def main() -> None:
     parser.add_argument("--device", default="auto")
     parser.add_argument("--bootstrap-replicates", type=int, default=500)
     parser.add_argument("--seed", type=int)
+    parser.add_argument(
+        "--models",
+        nargs="+",
+        choices=SUPPORTED_MODELS,
+        help="Checkpoint variants to analyze; defaults to the original four projection-study models.",
+    )
     args = parser.parse_args()
     metadata = run_cue_reliance(
         args.data_dir,
@@ -726,6 +762,7 @@ def main() -> None:
         device_name=args.device,
         bootstrap_replicates=args.bootstrap_replicates,
         seed=args.seed,
+        models=None if args.models is None else tuple(args.models),
     )
     print(
         f"Saved official-validation cue-reliance analysis "
