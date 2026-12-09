@@ -178,6 +178,12 @@ def test_seam_analysis_writes_aligned_paired_outputs(
     assert metadata["models"] == list(selected_models)
     assert metadata["non_factorial_models"] == ["cross-hospital-balanced"]
     assert saved_metadata["analysis_seed"] == 42
+    assert set(saved_metadata["outputs"].values()) == {
+        "predictions.csv",
+        "seam_metrics.csv",
+        "seam_paired_changes.csv",
+        "seam_sensitivity.svg",
+    }
     assert (output_dir / "seam_sensitivity.svg").is_file()
     ElementTree.parse(output_dir / "seam_sensitivity.svg")
     assert {row["split"] for row in predictions} == {"validation"}

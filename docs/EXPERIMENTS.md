@@ -7,7 +7,8 @@ across training seeds or a population of hospitals.
 
 ## Required follow-up: hospital-balanced classifier
 
-**Training submitted; analyses pending.** The planned `cross-hospital-balanced`
+**Training, evaluation, and required follow-up analyses complete.** The
+`cross-hospital-balanced`
 condition fine-tunes a classifier from the completed cross-hospital SimCLR
 checkpoint. Its training loader samples with replacement and assigns equal
 expected sampling weight to training hospitals 0/3/4. It does not repeat
@@ -18,7 +19,8 @@ the original run's artifacts by symlink; it does not modify the source run.
 - **Slurm jobs:** Initial job `16209642` was canceled after 6m56s, before
   training started; its 4h59m limit could not be extended by the job owner.
   Replacement job `16209782` was submitted 2026-12-08 22:22 MST and started
-  on `cs-2-1` (`cs2`, one H100 GPU).
+  on `cs-2-1` (`cs2`, one H100 GPU). It completed at 2026-12-09 02:04 MST
+  with Slurm state `COMPLETED`, exit code 0, and elapsed time 3h42m55s.
 - **Model/condition:** fine-tuned `cross-hospital-balanced`, initialized from
   the completed `cross-hospital` SimCLR checkpoint.
 - **Seed/split:** seed 42; official split, training hospitals 0/3/4,
@@ -37,39 +39,140 @@ the original run's artifacts by symlink; it does not modify the source run.
   little safety margin to trust a five-hour limit on this H100. Initial job
   `16209642` had loaded the dataset but logged no completed training epoch
   before cancellation.
-- **Status:** Replacement job `16209782` is running with a one-day limit.
-  No completion result or follow-up analysis is recorded yet.
+- **Status/result:** Replacement job `16209782` completed all 20 classifier
+  epochs (training loss 0.1228 to 0.0274), exported validation and test
+  predictions, and completed its context-sensitivity inference. The checkpoint,
+  both prediction files, and `results.json` are present. Validation metrics
+  were AUROC 0.9078, AUPRC 0.8967, Brier 0.1650; test metrics were AUROC
+  0.4236, AUPRC 0.4425, Brier 0.4949. On test, this is substantially worse
+  than the matched baseline (AUROC 0.7926, AUPRC 0.8172) and the original
+  `cross-hospital` model (AUROC 0.6485, AUPRC 0.6559). Test predictions are
+  aligned with the baseline's sample, slide, and hospital IDs. The test split
+  is the single held-out hospital 2; validation is hospital 1. This is a
+  successful run operationally, but a poor test-generalization result; it does
+  not establish why performance collapsed. The job log records epoch count
+  and losses but not per-epoch elapsed times.
+- **Context-sensitivity result:** Mean absolute probability change across
+  512 centers and five contexts was 0.4950 on validation and 0.4908 on test.
+  The test value is not lower than the baseline (0.4837) or original
+  `cross-hospital` model (0.4764); this run therefore shows no improvement on
+  that summary either.
+- **Runtime:** 20 epochs in 3h42m55s total, as reported by Slurm accounting.
+  Per-epoch wall times were not recorded.
+
+### Required analysis execution, official seed 42
+
+- **Run name:** `hospital-balanced-analyses-official-seed42-20261209`
+- **Status:** analysis work started 2026-12-09. Initial GPU job `16234946` was
+  canceled while pending after checking that donor-variability decomposition
+  requires at least two donor-patch draws per hospital; the replacement uses
+  three draws, as in the repository's documented precedent.
+  The shared login-node T4 returned `CUDA_ERROR_DEVICE_UNAVAILABLE`.
+  The failed local attempt stopped before writing analysis artifacts.
+- **No model retraining:** existing baseline and `cross-hospital` checkpoints
+  and saved predictions are reused. The balanced checkpoint is evaluated by
+  the required inference analyses.
+- **Outputs:** `/home/gpasion0/nobackup/archive/context-swap/runs/hospital-balanced-analyses-official-seed42-20261209/`
+- **GPU batch:** replacement Slurm job `16235059` completed successfully
+  (A100, 13m16s). It ran balanced-only dose-response with three donor draws per
+  donor hospital, cue-reliance, seam-sensitivity, and intervention-audit
+  inference.
+- **Paired-draw support:** because the archived official-seed-42 dose-response
+  has only one donor draw, inference-only job `16235105` was attempted for the
+  existing `baseline`, `simclr`, and `cross-hospital` checkpoints but failed
+  before inference: the runner does not traverse symlinked model directories
+  when discovering checkpoint files. The existing checkpoints are intact; an
+  explicit file-level checkpoint staging directory was added to the analysis
+  bundle, and replacement inference-only job `16235203` completed successfully
+  (A100, 23m06s) for baseline, SimCLR, and cross-hospital. This did not retrain
+  or update those models; the additional predictions were required to align
+  donor draws with `cross-hospital-balanced`.
+- **Saved-prediction analyses:** performance summary, calibration transfer,
+  four-model operating-point transfer, selective prediction, training-only
+  representation probes, cue reliance, seam sensitivity, intervention audit,
+  and all seven dose-response derivatives completed. The balanced and reused-
+  model dose-response outputs were merged only after verifying identical
+  source-sample, donor-hospital, donor-patch, mode, dose, split, and replicate
+  keys across all four models: 93,184 prediction rows per model, with three
+  aligned donor draws. The combined bundle is at
+  `/home/gpasion0/nobackup/archive/context-swap/runs/hospital-balanced-analyses-official-seed42-20261209/dose-response/`.
+- **Result:** the completeness checker passed using
+  `analysis-completeness-manifest.json`; it confirmed all 16 applicable
+  analyses, required outputs, model/split declarations, seed, donor modes, and
+  balanced-checkpoint provenance. No old model was retrained.
+
+#### Analysis findings
+
+- **Performance:** the balanced model's validation AUROC/AUPRC/Brier were
+  0.9078/0.8967/0.1650; test values were 0.4236/0.4425/0.4949. Test
+  performance was below both baseline (AUROC 0.7926, AUPRC 0.8172) and the
+  original cross-hospital model (0.6485/0.6559). This is a poor held-out
+  hospital result, not evidence that balancing improved generalization.
+- **Calibration and operating-point transfer:** validation-fitted temperature
+  scaling left ranking metrics unchanged. Test Brier changed from 0.4949 to
+  0.4499 (paired interval includes zero); NLL changed from 6.748 to 1.831
+  (interval excludes zero); ECE changed from 0.4922 to 0.4211 (interval
+  includes zero). At the validation 95%-sensitivity threshold (0.000725), test
+  sensitivity was 0.1516 (95% interval [0.0098, 0.3725]), specificity 0.7337,
+  and precision 0.3627.
+- **Selective prediction:** validation AURC was 0.0885, versus 0.5101 on test.
+  At 5% test coverage, selective error was 0.3174 with a very wide interval
+  [0.0027, 0.7359]; this does not establish useful test-time risk ranking.
+- **Dose response:** the four-model, two-split bundle uses 512 source patches
+  per split, random and morphology-matched donors, five replacement doses,
+  three paired donor draws, and 500 slide-bootstrap replicates. For the
+  balanced model, mean AUROC across donor hospitals/draws at full replacement
+  was 0.5236/0.5750 (random/morphology-matched) on validation and
+  0.5375/0.5756 on test. Full per-dose metrics, reliability bins, donor
+  sensitivity, and prediction rows are retained in the output directory.
+- **Representation probes:** training-only probe features were extracted from
+  1,149 training patches across 24 training slides. At the encoder output,
+  tumor AUROC was 0.9986 and hospital AUROC 0.7498; the probe's held-out
+  samples/slides were split from training hospitals only, not validation or
+  test. These probes are descriptive and do not rescue the held-out test
+  result.
+- **Cue and seam interventions:** on 512 validation patches across 10 slides,
+  the cue center-only condition reduced AUROC by 0.5582
+  (95% paired interval [-0.7398, -0.2210]). A hard context swap in the seam
+  analysis reduced AUROC by 0.4025 ([-0.4488, -0.3001]); feathered seams
+  improved AUROC only slightly relative to hard swap. These are small-sample,
+  validation-only intervention diagnostics, not evidence of test
+  generalization.
+- **Intervention audit:** completed for the balanced classifier on validation
+  with 512 source patches, 500 paired slide-bootstrap replicates, and donor
+  hospitals 0/3/4. Full condition-level outputs and intervals are retained in
+  `intervention-audit/`.
 
 Study closeout remains blocked until every applicable item below is completed
 on the combined bundle, with output paths and findings recorded here:
 
-- [ ] Summarize validation/test performance and per-hospital metrics for
+- [x] Summarize validation/test performance and per-hospital metrics for
   `cross-hospital-balanced`, with paired contrasts against baseline and
   `cross-hospital`.
-- [ ] Run calibration transfer, fitting on validation and reporting test
+- [x] Run calibration transfer, fitting on validation and reporting test
   results without using test to fit the calibrator.
-- [ ] Run validation-to-test operating-point transfer at the established 95%
+- [x] Run validation-to-test operating-point transfer at the established 95%
   validation-sensitivity target, including the balanced model and paired
   slide-cluster intervals.
-- [ ] Run selective prediction with baseline, `cross-hospital`, and
+- [x] Run selective prediction with baseline, `cross-hospital`, and
   `cross-hospital-balanced`.
-- [ ] Run the complete context dose-response on validation and test using both
+- [x] Run the complete context dose-response on validation and test using both
   random and morphology-matched training-hospital donors; include baseline,
   `cross-hospital`, and `cross-hospital-balanced`.
-- [ ] Run the applicable dose-response derivatives for the balanced model:
+- [x] Run the applicable dose-response derivatives for the balanced model:
   paired dose-response comparisons, signed context response, dose-path
   consistency, error transitions, context instability, donor instability,
   and donor-hospital versus donor-patch variability decomposition. These
   seven tools now accept `cross-hospital-balanced` and report paired contrasts
-  against the existing conditions where applicable. This is implementation
-  support only; the analyses are still pending saved predictions.
-- [ ] Run the training-only representation probes on the balanced classifier
+  against the existing conditions where applicable; all seven were run on the
+  aligned official-seed-42 predictions.
+- [x] Run the training-only representation probes on the balanced classifier
   checkpoint and compare with baseline and `cross-hospital`.
-- [ ] Run cue reliance, seam sensitivity, and intervention audit on the
+- [x] Run cue reliance, seam sensitivity, and intervention audit on the
   balanced classifier. All three now accept `cross-hospital-balanced` via
   `--models`; it is analyzed as a separate model's intervention response, not
   as another cell in the four-model projection factorial. These are inference
-  analyses only; outputs remain pending.
+  analyses only; outputs are complete.
 
 The original four-condition projection-by-pretraining interaction is not an
 estimand for this new condition: it is not one of that factorial design's

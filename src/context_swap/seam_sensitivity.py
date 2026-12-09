@@ -624,6 +624,12 @@ def run_seam_sensitivity(
             "with the analysis seed; the same donor pairs are reused across models "
             "and all seam conditions; donor labels are not used"
         ),
+        "outputs": {
+            "predictions": "predictions.csv",
+            "metrics": "seam_metrics.csv",
+            "paired_changes": "seam_paired_changes.csv",
+            "figure": "seam_sensitivity.svg",
+        },
         "bootstrap": {
             "replicates": bootstrap_replicates,
             "seed": analysis_seed,

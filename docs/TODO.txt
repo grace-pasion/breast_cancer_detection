@@ -8,36 +8,35 @@ The previously completed study analyses are recorded in
 - [x] Submit the `cross-hospital-balanced` classifier run (replacement Slurm
   job `16209782`; the initial 4h59m job `16209642` was canceled before
   training started).
-- [ ] Verify successful training/evaluation and the expected output artifacts
-  for job `16209782`.
-- [ ] Record actual epoch and total runtimes for job `16209782`. Its one-day
-  Slurm limit is a timeout, not a verified runtime estimate.
+- [x] Verify successful training/evaluation and the expected output artifacts
+  for job `16209782`; record its 20 completed epochs and 3h42m55s total
+  elapsed time. Per-epoch elapsed times were not recorded in the job log.
 - [x] Add `cross-hospital-balanced` support to the saved-prediction analysis
   tools `dose_response_comparison`, `signed_context_response`,
   `dose_path_consistency`, `dose_response_error_transitions`,
   `context_instability`, `donor_instability_audit`, and
   `donor_variability_decomposition`; preserve existing contrasts and add
   balanced-vs-baseline and balanced-vs-cross-hospital comparisons where
-  appropriate. Focused synthetic tests cover all seven tools. This is code
-  support only; the analyses still need to be run on the balanced model's
-  saved predictions after training completes.
+  appropriate. Focused synthetic tests cover all seven tools; analyses were
+  run on the aligned official-seed-42 predictions.
 - [x] Add `cross-hospital-balanced` selection to `cue_reliance`,
   `seam_sensitivity`, and `intervention_audit`. These estimate intervention
   condition changes within each model, so the balanced classifier is included
   as a separate non-factorial diagnostic rather than a new projection-factorial
   cell. Focused tests cover balanced-model output; the analyses still need to
   run after training completes.
-- [ ] Complete every applicable analysis in the mandatory checklist at the
+- [x] Complete every applicable analysis in the mandatory checklist at the
   top of [EXPERIMENTS.md](./EXPERIMENTS.md), including support for the new
   condition in any applicable analysis tool with a fixed model list.
 - [x] Add `context-swap-check-analysis-completeness` to check the saved model
   bundle and required analysis artifacts/metadata. The checker reports
   incomplete outputs; it does not run analyses or mark study results complete.
 
-Do not mark study closeout complete until these items are resolved and the
-experiment and analysis outputs are recorded. The checklist separately
-identifies factorial and alternate-fold analyses that are structurally
-inapplicable to this new condition.
+The required experiment and analysis work is recorded in
+[EXPERIMENTS.md](./EXPERIMENTS.md) and its retained output bundle. Study
+closeout still requires the separate literature review and manuscript work
+below. The checklist identifies factorial and alternate-fold analyses that
+are structurally inapplicable to this new condition.
 
 ## Remaining project work
 
