@@ -7,6 +7,7 @@ from context_swap.config import VARIANTS, ExperimentConfig
 from context_swap.data import load_camelyon17
 from context_swap.train import (
     resume_hospital_addition,
+    resume_hospital_balanced_classifier,
     resume_ijepa_classifier,
     resume_ijepa_projection_controls,
     resume_simclr_projections,
@@ -67,6 +68,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Train a hospital-component-boosted classifier from a saved SimCLR-family checkpoint.",
     )
     parser.add_argument(
+        "--resume-hospital-balanced-classifier-checkpoint",
+        type=Path,
+        help="Fine-tune a hospital-balanced classifier from the cross-hospital SimCLR checkpoint.",
+    )
+    parser.add_argument(
+        "--hospital-balanced-source-run-dir",
+        type=Path,
+        help="Completed official run whose artifacts are reused in the supplemental result bundle.",
+    )
+    parser.add_argument(
         "--resume-ijepa-checkpoint",
         type=Path,
         help="Skip I-JEPA pretraining and train/evaluate its fine-tuned classifier from a saved checkpoint.",
@@ -108,6 +119,8 @@ def main() -> None:
             args.resume_simclr_checkpoint is not None
             or args.prior_training_log is not None
             or args.resume_hospital_addition_checkpoint is not None
+            or args.resume_hospital_balanced_classifier_checkpoint is not None
+            or args.hospital_balanced_source_run_dir is not None
             or args.resume_ijepa_checkpoint is not None
             or args.resume_ijepa_controls_checkpoint is not None
         ):
@@ -126,9 +139,17 @@ def main() -> None:
         return
     if (args.resume_simclr_checkpoint is None) != (args.prior_training_log is None):
         parser.error("--resume-simclr-checkpoint and --prior-training-log must be used together.")
+    if (args.resume_hospital_balanced_classifier_checkpoint is None) != (
+        args.hospital_balanced_source_run_dir is None
+    ):
+        parser.error(
+            "--resume-hospital-balanced-classifier-checkpoint and "
+            "--hospital-balanced-source-run-dir must be used together."
+        )
     recovery_checkpoints = (
         args.resume_simclr_checkpoint,
         args.resume_hospital_addition_checkpoint,
+        args.resume_hospital_balanced_classifier_checkpoint,
         args.resume_ijepa_checkpoint,
         args.resume_ijepa_controls_checkpoint,
     )
@@ -156,6 +177,22 @@ def main() -> None:
         )
         print(f"\nSaved metrics to {config.output_dir / 'results.json'}")
         print(f"Completed variants: {', '.join(results['experiments'])}")
+        return
+    if args.resume_hospital_balanced_classifier_checkpoint is not None:
+        if args.prior_training_log is not None:
+            parser.error("Hospital-balanced recovery cannot be combined with --prior-training-log.")
+        if args.hospital_balanced_source_run_dir is None:
+            parser.error("--hospital-balanced-source-run-dir is required for this recovery.")
+        if config.variants != ("cross-hospital",):
+            parser.error("Hospital-balanced recovery requires exactly --variants cross-hospital.")
+        results = resume_hospital_balanced_classifier(
+            splits,
+            config,
+            args.resume_hospital_balanced_classifier_checkpoint,
+            args.hospital_balanced_source_run_dir,
+        )
+        print(f"\nSaved metrics to {config.output_dir / 'results.json'}")
+        print(f"Completed experiments: {', '.join(results['experiments'])}")
         return
     if args.resume_ijepa_checkpoint is not None:
         if config.variants != ("ijepa",):

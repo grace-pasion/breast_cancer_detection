@@ -4,6 +4,7 @@ import json
 import math
 import random
 import re
+from collections import Counter
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -15,7 +16,7 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from torch import nn
 from torch.nn import functional as F
-from torch.utils.data import DataLoader, Dataset, Subset
+from torch.utils.data import DataLoader, Dataset, Subset, WeightedRandomSampler
 
 from context_swap.config import ExperimentConfig
 from context_swap.data import (
@@ -56,13 +57,17 @@ def _loader(
     shuffle: bool,
     seed: int,
     device: torch.device,
+    sampler: WeightedRandomSampler | None = None,
 ) -> DataLoader:
+    if sampler is not None and shuffle:
+        raise ValueError("A loader cannot shuffle and use a sampler at the same time.")
     generator = torch.Generator()
     generator.manual_seed(seed)
     return DataLoader(
         dataset,
         batch_size=batch_size,
         shuffle=shuffle,
+        sampler=sampler,
         num_workers=num_workers,
         pin_memory=device.type == "cuda",
         generator=generator,
@@ -187,20 +192,25 @@ def _fit_classifier(
     config: ExperimentConfig,
     device: torch.device,
     freeze_encoder: bool = False,
+    hospital_balanced_sampling: bool = False,
 ) -> None:
     if freeze_encoder:
         for parameter in model.encoder.parameters():
             parameter.requires_grad_(False)
     training_data = LabeledViewDataset(dataset, augment=True)
+    sampler = _hospital_balanced_sampler(dataset, config.seed) if hospital_balanced_sampling else None
     loader = _loader(
         training_data,
         config.batch_size,
         config.num_workers,
-        shuffle=True,
+        shuffle=sampler is None,
         seed=config.seed,
         device=device,
+        sampler=sampler,
     )
-    trainable_parameters = [parameter for parameter in model.parameters() if parameter.requires_grad]
+    trainable_parameters = [
+        parameter for parameter in model.parameters() if parameter.requires_grad
+    ]
     optimizer = torch.optim.AdamW(trainable_parameters, lr=config.learning_rate)
     criterion = nn.BCEWithLogitsLoss()
     for epoch in range(config.classifier_epochs):
@@ -219,9 +229,30 @@ def _fit_classifier(
         if not losses:
             raise ValueError("The training split is empty; no classifier updates were performed.")
         print(
-            f"  classifier epoch {epoch + 1}/{config.classifier_epochs}: "
-            f"loss={np.mean(losses):.4f}"
+            f"  classifier epoch {epoch + 1}/{config.classifier_epochs}: loss={np.mean(losses):.4f}"
         )
+
+
+def _hospital_balanced_sampler(
+    dataset: HospitalImageDataset,
+    seed: int,
+) -> WeightedRandomSampler:
+    """Sample with replacement so each training hospital has equal expected weight."""
+    counts = Counter(dataset.hospital_ids)
+    if len(counts) < 2:
+        raise ValueError("Hospital-balanced sampling requires at least two training hospitals.")
+    weights = torch.tensor(
+        [1.0 / counts[hospital_id] for hospital_id in dataset.hospital_ids],
+        dtype=torch.double,
+    )
+    generator = torch.Generator()
+    generator.manual_seed(seed)
+    return WeightedRandomSampler(
+        weights,
+        num_samples=len(dataset),
+        replacement=True,
+        generator=generator,
+    )
 
 
 @torch.inference_mode()
@@ -1002,6 +1033,228 @@ def resume_hospital_addition(
         json.dumps(results, indent=2, sort_keys=True) + "\n"
     )
     return results
+
+
+def resume_hospital_balanced_classifier(
+    splits: CamelyonSplits,
+    config: ExperimentConfig,
+    checkpoint_path: Path,
+    source_run_dir: Path,
+) -> dict[str, Any]:
+    """Fine-tune a hospital-balanced classifier and create a non-destructive run bundle."""
+    if config.variants != ("cross-hospital",):
+        raise ValueError("Hospital-balanced recovery requires variants=('cross-hospital',).")
+    if not checkpoint_path.is_file():
+        raise FileNotFoundError(f"Missing pretrained checkpoint: {checkpoint_path}")
+
+    source_run_dir = source_run_dir.resolve()
+    output_dir = config.output_dir.resolve()
+    if (
+        output_dir == source_run_dir
+        or output_dir in source_run_dir.parents
+        or source_run_dir in output_dir.parents
+    ):
+        raise ValueError("The output run and source run must be separate, non-nested directories.")
+    if output_dir.exists():
+        raise FileExistsError(f"Refusing to overwrite existing output directory: {output_dir}")
+    if (
+        set(splits.train.hospital_ids) != {0, 3, 4}
+        or set(splits.validation.hospital_ids) != {1}
+        or set(splits.test.hospital_ids) != {2}
+    ):
+        raise ValueError(
+            "Hospital-balanced recovery requires the official split: training hospitals "
+            "0/3/4, validation hospital 1, and test hospital 2."
+        )
+
+    source_results_path = source_run_dir / "results.json"
+    if not source_results_path.is_file():
+        raise FileNotFoundError(f"Source run metadata does not exist: {source_results_path}")
+    source_results = json.loads(source_results_path.read_text(encoding="utf-8"))
+    if (
+        not isinstance(source_results, dict)
+        or source_results.get("dataset") != "Camelyon17-WILDS"
+        or source_results.get("complete") is not True
+        or source_results.get("seed") != config.seed
+    ):
+        raise ValueError(
+            "The source must be a complete Camelyon17-WILDS run with the requested seed."
+        )
+    experiments = source_results.get("experiments")
+    configurations = source_results.get("configuration_by_variant")
+    if (
+        not isinstance(experiments, dict)
+        or "baseline" not in experiments
+        or "cross-hospital" not in experiments
+        or not isinstance(configurations, dict)
+        or not configurations
+    ):
+        raise ValueError(
+            "The source run must contain baseline and cross-hospital results and "
+            "configuration_by_variant metadata."
+        )
+    if "cross-hospital-balanced" in experiments:
+        raise ValueError("The source run already contains cross-hospital-balanced.")
+
+    source_roots = set(configurations)
+    for experiment in experiments.values():
+        if not isinstance(experiment, dict):
+            raise TypeError("Source experiment metadata must contain objects.")
+        for split_name in ("validation", "test"):
+            split_result = experiment.get(split_name)
+            if not isinstance(split_result, dict):
+                raise TypeError(f"Source experiment is missing {split_name} results.")
+            relative_path = split_result.get("predictions_file")
+            if not isinstance(relative_path, str):
+                raise TypeError(f"Source experiment is missing its {split_name} predictions.")
+            prediction_path = Path(relative_path)
+            if (
+                prediction_path.is_absolute()
+                or ".." in prediction_path.parts
+                or len(prediction_path.parts) < 2
+                or not (source_run_dir / prediction_path).is_file()
+            ):
+                raise ValueError(f"Missing or invalid source prediction path: {relative_path}")
+            source_roots.add(prediction_path.parts[0])
+
+    for root_name in source_roots:
+        root_path = Path(root_name)
+        if (
+            root_path.is_absolute()
+            or len(root_path.parts) != 1
+            or root_name in ("", ".", "..", "cross-hospital-balanced")
+            or not (source_run_dir / root_name).is_dir()
+        ):
+            raise ValueError(f"Invalid source artifact directory: {root_name}")
+
+    for split_name, split in (("validation", splits.validation), ("test", splits.test)):
+        for reference_name in ("baseline", "cross-hospital"):
+            reference = experiments[reference_name][split_name]
+            reference_path = source_run_dir / reference["predictions_file"]
+            with np.load(reference_path, allow_pickle=False) as artifact:
+                for key, expected in (
+                    ("sample_ids", split.sample_ids),
+                    ("hospital_ids", split.hospital_ids),
+                    ("slide_ids", split.slide_ids),
+                ):
+                    if key not in artifact or not np.array_equal(
+                        np.asarray(expected, dtype=np.int64), artifact[key]
+                    ):
+                        raise ValueError(
+                            f"The source run's {reference_name} {split_name} {key} "
+                            "do not align with the loaded official split."
+                        )
+
+    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+    if (
+        not isinstance(checkpoint, dict)
+        or checkpoint.get("variant") != "cross-hospital"
+        or checkpoint.get("seed") != config.seed
+        or not isinstance(checkpoint.get("state_dict"), dict)
+    ):
+        raise ValueError("The saved checkpoint must be a cross-hospital SimCLR checkpoint.")
+
+    device = _resolve_device(config.device)
+    contrastive_model = SimCLRModel()
+    contrastive_model.load_state_dict(checkpoint["state_dict"], strict=True)
+    pretrained_encoder = contrastive_model.encoder.to(device)
+    del contrastive_model
+
+    _seed_everything(config.seed)
+    classifier = BinaryClassifier(pretrained_encoder).to(device)
+    _fit_classifier(
+        classifier,
+        splits.train,
+        config,
+        device,
+        hospital_balanced_sampling=True,
+    )
+
+    output_dir.mkdir(parents=True)
+    condition_dir = output_dir / "cross-hospital-balanced"
+    condition_dir.mkdir()
+    hospital_counts = Counter(splits.train.hospital_ids)
+    training_diagnostics = {
+        "pretraining_method": "SimCLR; loaded from completed cross-hospital checkpoint",
+        "pretraining_checkpoint": str(checkpoint_path.resolve()),
+        "downstream_training_mode": "fine-tuned with equal expected hospital sampling weight",
+        "hospital_balanced_sampling": True,
+        "hospital_sample_counts": {
+            str(hospital_id): count for hospital_id, count in sorted(hospital_counts.items())
+        },
+        "expected_sampling_probability_by_hospital": {
+            str(hospital_id): 1 / len(hospital_counts) for hospital_id in sorted(hospital_counts)
+        },
+    }
+    classifier_path = condition_dir / "cross-hospital-balanced-classifier.pt"
+    torch.save(
+        {
+            "variant": "cross-hospital-balanced",
+            "state_dict": classifier.state_dict(),
+            "seed": config.seed,
+            "pretraining_variant": "cross-hospital",
+            "hospital_balanced_sampling": True,
+            "freeze_encoder": False,
+        },
+        classifier_path,
+    )
+
+    balanced_result: dict[str, Any] = {
+        "variant": "cross-hospital-balanced",
+        "pretraining_variant": "cross-hospital",
+        "projection_mode": "none",
+        "training_diagnostics": training_diagnostics,
+    }
+    for split_name, split in (("validation", splits.validation), ("test", splits.test)):
+        split_metrics, prediction_data = _predict(classifier, split, config, device)
+        prediction_path = condition_dir / f"cross-hospital-balanced-{split_name}-predictions.npz"
+        np.savez_compressed(prediction_path, **prediction_data)
+        for reference_name in ("baseline", "cross-hospital"):
+            reference = experiments[reference_name][split_name]
+            reference_path = source_run_dir / reference["predictions_file"]
+            with np.load(reference_path, allow_pickle=False) as artifact:
+                for key in ("sample_ids", "hospital_ids", "slide_ids", "labels"):
+                    if key not in artifact or not np.array_equal(
+                        prediction_data[key], artifact[key]
+                    ):
+                        raise ValueError(
+                            f"Balanced-model {split_name} predictions are not aligned with "
+                            f"the source run's {reference_name} {key}."
+                        )
+        balanced_result[split_name] = {
+            **split_metrics,
+            "predictions_file": prediction_path.relative_to(output_dir).as_posix(),
+            "context_sensitivity": _context_sensitivity(
+                classifier,
+                split,
+                splits.train,
+                config,
+                device,
+            ),
+        }
+
+    for root_name in sorted(source_roots):
+        (output_dir / root_name).symlink_to(
+            source_run_dir / root_name,
+            target_is_directory=True,
+        )
+    combined_results = deepcopy(source_results)
+    combined_results["experiments"]["cross-hospital-balanced"] = balanced_result
+    combined_results.setdefault("supplemental_conditions", []).append(
+        {
+            "name": "cross-hospital-balanced",
+            "source_run_dir": str(source_run_dir),
+            "training_method": "classifier fine-tuning with hospital-balanced sampling",
+        }
+    )
+    results_path = output_dir / "results.json"
+    temporary_path = results_path.with_suffix(".json.tmp")
+    temporary_path.write_text(
+        json.dumps(combined_results, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    temporary_path.replace(results_path)
+    return combined_results
 
 
 def run_variant(

@@ -5,6 +5,52 @@ per-dose outputs are retained under `/home/gpasion0/nobackup/archive/context-swa
 Single-seed results and slide-bootstrap intervals do not establish variability
 across training seeds or a population of hospitals.
 
+## Required follow-up: hospital-balanced classifier
+
+**Implemented, not run.** The planned `cross-hospital-balanced` condition
+fine-tunes a classifier from the completed cross-hospital SimCLR checkpoint.
+Its training loader samples with replacement and assigns equal expected
+sampling weight to training hospitals 0/3/4. It does not repeat SimCLR
+pretraining. The recovery command writes to a new run bundle and reuses the
+original run's artifacts by symlink; it does not modify the source run. No
+training job or follow-up analysis has been submitted for this condition.
+
+Study closeout remains blocked until every applicable item below is completed
+on the combined bundle, with output paths and findings recorded here:
+
+- [ ] Summarize validation/test performance and per-hospital metrics for
+  `cross-hospital-balanced`, with paired contrasts against baseline and
+  `cross-hospital`.
+- [ ] Run calibration transfer, fitting on validation and reporting test
+  results without using test to fit the calibrator.
+- [ ] Run validation-to-test operating-point transfer at the established 95%
+  validation-sensitivity target, including the balanced model and paired
+  slide-cluster intervals.
+- [ ] Run selective prediction with baseline, `cross-hospital`, and
+  `cross-hospital-balanced`.
+- [ ] Run the complete context dose-response on validation and test using both
+  random and morphology-matched training-hospital donors; include baseline,
+  `cross-hospital`, and `cross-hospital-balanced`.
+- [ ] Run the applicable dose-response derivatives for the balanced model:
+  paired dose-response comparisons, signed context response, dose-path
+  consistency, error transitions, context instability, donor instability,
+  and donor-hospital versus donor-patch variability decomposition. Some
+  current derivative tools have fixed model lists; their support for this
+  condition must be added before these items can be marked complete.
+- [ ] Run the training-only representation probes on the balanced classifier
+  checkpoint and compare with baseline and `cross-hospital`.
+- [ ] Assess whether the existing cue-reliance, seam-sensitivity, and
+  intervention-audit workflows can include this condition without changing
+  their estimands. If they can, run them; otherwise record the specific
+  structural limitation rather than implying coverage.
+
+The original four-condition projection-by-pretraining interaction is not an
+estimand for this new condition: it is not one of that factorial design's
+frozen/projected cells. Projection-frontier/context-projection analyses and
+alternate-fold/generalization comparisons are likewise not applicable unless
+those distinct experiments are run. These exclusions do not waive any
+applicable checklist item above.
+
 ## Experiments run
 
 - **Validation-to-test operating-point transfer, official seed 42** — submitted

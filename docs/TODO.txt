@@ -2,13 +2,19 @@
 
 ## Experiments and analyses
 
-No required analyses or experiment runs remain for the current study. The
-ViT baseline and paired comparison with the baseline and I-JEPA, cue-reliance
-analysis, matched intervention audit, seam-sensitivity analysis, and official
-22-condition dose-response, signed context-response, and dose-path consistency
-analyses are complete and recorded in [EXPERIMENTS.md](./EXPERIMENTS.md).
-The validation-to-test operating-point transfer follow-up is also complete
-and recorded there.
+The previously completed study analyses are recorded in
+[EXPERIMENTS.md](./EXPERIMENTS.md). One required follow-up is now pending:
+
+- [ ] Train and evaluate the `cross-hospital-balanced` classifier using the
+  completed cross-hospital SimCLR checkpoint.
+- [ ] Complete every applicable analysis in the mandatory checklist at the
+  top of [EXPERIMENTS.md](./EXPERIMENTS.md), including support for the new
+  condition in any applicable analysis tool with a fixed model list.
+
+Do not mark study closeout complete until these items are resolved and the
+experiment and analysis outputs are recorded. The checklist separately
+identifies factorial and alternate-fold analyses that are structurally
+inapplicable to this new condition.
 
 ## Remaining project work
 

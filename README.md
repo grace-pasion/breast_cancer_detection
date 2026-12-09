@@ -306,6 +306,41 @@ This adds `ijepa-frozen`, `ijepa-hospital-projected`, and
 the completed fine-tuned I-JEPA results, and refuses to overwrite existing
 control artifacts.
 
+## Hospital-balanced classifier follow-up
+
+The `cross-hospital-balanced` condition reuses the official cross-hospital
+SimCLR checkpoint and fine-tunes only its classifier. During classifier
+training, examples are sampled with replacement so hospitals 0, 3, and 4 have
+equal expected sampling weight per epoch. This is a separate supplemental
+condition; it is not added to the default training families and does not
+repeat SimCLR pretraining.
+
+Use the completed official run as the source, and choose a new output
+directory that does not exist and is not inside the source run:
+
+```bash
+context-swap \
+  --data-dir /home/gpasion0/nobackup/archive/context-swap/data \
+  --output-dir /home/gpasion0/nobackup/archive/context-swap/runs/hospital-balanced-official-seed42 \
+  --variants cross-hospital \
+  --classifier-epochs 20 \
+  --seed 42 \
+  --device cuda \
+  --no-download \
+  --resume-hospital-balanced-classifier-checkpoint /home/gpasion0/nobackup/archive/context-swap/runs/context-swap-resub-b200-20261122-5h/cross-hospital/cross-hospital-simclr.pt \
+  --hospital-balanced-source-run-dir /home/gpasion0/nobackup/archive/context-swap/runs/context-swap-resub-b200-20261122-5h
+```
+
+The new bundle contains `cross-hospital-balanced` predictions/checkpoint and
+a `results.json` with the original conditions plus the new condition. Existing
+artifact directories are linked from the source run; the source files are not
+modified. This makes the bundle usable by the model-agnostic analyses. The
+mandatory follow-up analysis checklist, including tools that still need
+support for this condition, is at the top of [EXPERIMENTS.md](./docs/EXPERIMENTS.md).
+The command has not been run as part of this implementation. It runs only the
+classifier stage; wall time depends on the compute node and has not been
+benchmarked against a five-hour limit.
+
 Or select experiments and adjust compute settings:
 
 ```bash
