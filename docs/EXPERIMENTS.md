@@ -78,6 +78,58 @@ alternate-fold/generalization comparisons are likewise not applicable unless
 those distinct experiments are run. These exclusions do not waive any
 applicable checklist item above.
 
+### Closeout artifact checker
+
+The inference-only checker verifies the balanced run bundle, the performance
+and per-hospital summary, and every applicable analysis above. It checks files
+referenced by analysis metadata, model inclusion, seed, split, and donor-mode
+declarations. Because archived outputs are spread across run directories, pass
+their locations in a JSON manifest rather than relying on a shared directory
+layout. The checker reads artifacts only; it does not run analyses or establish
+scientific validity.
+
+Create a manifest with `expected_seed`, `model_run_dir`, and an `analyses`
+mapping. The mapping must include these keys, each pointing to that analysis's
+output directory: `performance-summary`, `calibration-transfer`,
+`operating-point-transfer`, `selective-prediction`, `dose-response`,
+`dose-response-comparison`, `signed-context-response`,
+`dose-path-consistency`, `dose-response-error-transitions`,
+`context-instability`, `donor-instability-audit`,
+`donor-variability-decomposition`, `representation-probes`, `cue-reliance`,
+`seam-sensitivity`, and `intervention-audit`. Paths may be absolute or relative
+to the manifest file. For example:
+
+```json
+{
+  "expected_seed": 42,
+  "model_run_dir": "/path/to/hospital-balanced-official-seed42",
+  "analyses": {
+    "performance-summary": "/path/to/performance-summary",
+    "calibration-transfer": "/path/to/calibration-transfer",
+    "operating-point-transfer": "/path/to/operating-point-transfer",
+    "selective-prediction": "/path/to/selective-prediction",
+    "dose-response": "/path/to/dose-response",
+    "dose-response-comparison": "/path/to/dose-response-comparison",
+    "signed-context-response": "/path/to/signed-context-response",
+    "dose-path-consistency": "/path/to/dose-path-consistency",
+    "dose-response-error-transitions": "/path/to/dose-response-error-transitions",
+    "context-instability": "/path/to/context-instability",
+    "donor-instability-audit": "/path/to/donor-instability-audit",
+    "donor-variability-decomposition": "/path/to/donor-variability-decomposition",
+    "representation-probes": "/path/to/representation-probes",
+    "cue-reliance": "/path/to/cue-reliance",
+    "seam-sensitivity": "/path/to/seam-sensitivity",
+    "intervention-audit": "/path/to/intervention-audit"
+  }
+}
+```
+
+Run `context-swap-check-analysis-completeness --manifest /path/to/manifest.json`.
+It exits nonzero and lists each missing or inconsistent requirement; a
+successful check means only that the expected artifacts and metadata are
+present. No analysis is marked complete until it has actually been run and its
+results are reviewed and recorded here.
+
 ## Experiments run
 
 - **Validation-to-test operating-point transfer, official seed 42** — submitted

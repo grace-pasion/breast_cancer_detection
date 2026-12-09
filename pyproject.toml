@@ -45,6 +45,7 @@ context-swap-slide-influence = "context_swap.slide_influence:main"
 context-swap-representation-probes = "context_swap.representation_probes:main"
 context-swap-calibration-transfer = "context_swap.calibration_transfer:main"
 context-swap-operating-point-transfer = "context_swap.operating_point_transfer:main"
+context-swap-check-analysis-completeness = "context_swap.analysis_completeness:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

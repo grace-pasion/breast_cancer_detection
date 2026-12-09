@@ -30,6 +30,9 @@ The previously completed study analyses are recorded in
 - [ ] Complete every applicable analysis in the mandatory checklist at the
   top of [EXPERIMENTS.md](./EXPERIMENTS.md), including support for the new
   condition in any applicable analysis tool with a fixed model list.
+- [x] Add `context-swap-check-analysis-completeness` to check the saved model
+  bundle and required analysis artifacts/metadata. The checker reports
+  incomplete outputs; it does not run analyses or mark study results complete.
 
 Do not mark study closeout complete until these items are resolved and the
 experiment and analysis outputs are recorded. The checklist separately
