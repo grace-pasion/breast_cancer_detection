@@ -69,6 +69,23 @@ this hospital pair and seed, with intervals conditional on the fitted
 validation temperatures; it does not establish transfer to hospitals
 broadly. Full outputs and limitations are in the [experiment record](./EXPERIMENTS.md).
 
+### Completed diagnostic: validation-to-test operating-point transfer
+
+For the baseline, SimCLR, and cross-hospital conditions, thresholds chosen on
+validation hospital 1 to target 95% sensitivity were frozen before evaluating
+test hospital 2. Validation sensitivity was 0.9500 for each condition. Test
+sensitivity / specificity / precision were 0.5578 / 0.8666 / 0.8070 for
+baseline, 0.6139 / 0.9180 / 0.8821 for SimCLR, and 0.2297 / 0.9173 / 0.7352
+for cross-hospital. The paired cross-hospital-minus-baseline test sensitivity
+difference was −0.3281 (95% slide-bootstrap interval [−0.4133, −0.1237]),
+while specificity was +0.0506 ([+0.0231, +0.1484]); the precision interval
+included zero. This shows a different thresholded sensitivity/specificity
+tradeoff on this hospital pair, not broad transfer or clinical readiness.
+Thresholds were refit on each validation-slide bootstrap resample, with test
+slides independently resampled. Intervals remain conditional on this one seed
+and hospital pair; details and confusion counts are in
+[EXPERIMENTS.md](./EXPERIMENTS.md).
+
 ## Completed analyses and scope
 
 ### Primary extension: test whether the two interventions interact

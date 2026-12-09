@@ -106,6 +106,14 @@ calibrated-minus-raw difference. These intervals are conditional on the
 fitted validation calibrator and describe only the selected validation/test
 hospital pair.
 
+For the threshold-transfer diagnostic, choose a per-condition threshold on
+validation to target 95% sensitivity, freeze it before test evaluation, and
+report test sensitivity, specificity, precision, and confusion counts. Use
+paired slide-cluster bootstrap resampling that independently resamples
+validation and test slides and refits the threshold in every validation
+resample. Treat this as a patch-level operating-point comparison for the
+selected hospital pair, not as a clinical threshold or a population estimate.
+
 ## 4. Experimental results
 
 The table reports the official WILDS split (training hospitals 0/3/4,
@@ -190,6 +198,16 @@ validation-fitted temperature and capture test-slide sampling only. This
 single seed and hospital-1-to-hospital-2 comparison is not evidence of
 calibration transfer to hospitals broadly. See the
 [experiment record](./EXPERIMENTS.md) for full metrics and protocol.
+
+At the 95% validation-sensitivity target, the frozen thresholds achieved
+0.9500 validation sensitivity for baseline, SimCLR, and cross-hospital.
+Their test sensitivity / specificity / precision were 0.5578 / 0.8666 /
+0.8070, 0.6139 / 0.9180 / 0.8821, and 0.2297 / 0.9173 / 0.7352,
+respectively. The paired cross-hospital-minus-baseline sensitivity difference
+was −0.3281 (95% slide-bootstrap interval [−0.4133, −0.1237]); its
+specificity difference was +0.0506 ([+0.0231, +0.1484]). These thresholded
+results describe only this trained seed and hospital pair and are not clinical
+operating points.
 
 ### Donor-specific context-instability and confidence-miss audit
 

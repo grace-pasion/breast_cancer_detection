@@ -15,6 +15,7 @@ diagnostic tool**.
 - [Experiments](#experiments)
 - [RePe-style hospital-direction projection](#repe-style-hospital-direction-projection)
 - [Confidence-ranked selective prediction](#confidence-ranked-selective-prediction)
+- [Validation-to-test operating-point transfer](#validation-to-test-operating-point-transfer)
 - [Context-instability error-risk ranking](#context-instability-error-risk-ranking)
 - [Repository map](#repository-map)
 - [Setup](#setup)
@@ -1119,6 +1120,44 @@ conditions, respectively. AUROC and AUPRC were unchanged. Validation and test
 each covered 10 slides with 50% positive prevalence. This is evidence for this
 hospital-1-to-hospital-2 transfer only, not a claim about hospitals generally;
 full results and limits are in [`docs/EXPERIMENTS.md`](./docs/EXPERIMENTS.md).
+
+## Validation-to-test operating-point transfer
+
+This analysis chooses one probability threshold per model on the validation
+hospital to meet a prespecified sensitivity target (default 95%), then freezes
+those thresholds before evaluating the test hospital. It reports validation
+thresholds and achieved sensitivity, test sensitivity/specificity/precision,
+test confusion counts, and paired test differences from the baseline. This
+patch-level operating-point analysis is a research comparison, not a clinical
+threshold or diagnostic recommendation.
+
+```bash
+context-swap-operating-point-transfer \
+  --run-dir /path/to/official-run \
+  --output-dir /path/to/new-operating-point-transfer \
+  --target-sensitivity 0.95 \
+  --bootstrap-replicates 500 \
+  --seed 42
+```
+
+By default, the analysis compares `baseline`, `simclr`, and `cross-hospital`.
+It reads saved predictions only, with no training or model inference. Paired
+slide-cluster bootstrap replicates resample validation and test slides
+independently, refit each model's threshold on each validation resample, and
+evaluate it on the corresponding test resample. Replicates missing either
+label class are excluded. The outputs are
+`operating_point_transfer.csv` (thresholds, test metrics, confusion counts,
+and intervals), `paired_test_differences.csv`, and `run_metadata.json`.
+Threshold selection uses validation labels only; test labels are not used to
+choose thresholds. Intervals are conditional on the trained models and this
+validation/test hospital pair and do not estimate variability across seeds or
+hospitals. On the official seed-42 split, all three models reached 0.9500
+validation sensitivity. Test sensitivity / specificity / precision were
+0.5578 / 0.8666 / 0.8070 for baseline, 0.6139 / 0.9180 / 0.8821 for SimCLR,
+and 0.2297 / 0.9173 / 0.7352 for cross-hospital. These single-pair results
+illustrate a thresholded sensitivity/specificity tradeoff, not broad or
+clinical performance; full paired intervals and confusion counts are in
+[`docs/EXPERIMENTS.md`](./docs/EXPERIMENTS.md).
 
 ## Tests and checks
 

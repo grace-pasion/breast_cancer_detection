@@ -7,6 +7,8 @@ ViT baseline and paired comparison with the baseline and I-JEPA, cue-reliance
 analysis, matched intervention audit, seam-sensitivity analysis, and official
 22-condition dose-response, signed context-response, and dose-path consistency
 analyses are complete and recorded in [EXPERIMENTS.md](./EXPERIMENTS.md).
+The validation-to-test operating-point transfer follow-up is also complete
+and recorded there.
 
 ## Remaining project work
 

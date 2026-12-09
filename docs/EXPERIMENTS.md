@@ -7,6 +7,39 @@ across training seeds or a population of hospitals.
 
 ## Experiments run
 
+- **Validation-to-test operating-point transfer, official seed 42** — submitted
+  locally on CPU 2026-12-08; no Slurm job ID. Reuses the completed official
+  WILDS run at
+  `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-resub-b200-20261122-5h/`.
+  Compares the baseline, SimCLR, and cross-hospital conditions on the official
+  split (training hospitals 0/3/4, validation hospital 1, test hospital 2).
+  Chooses a per-model threshold for 95% validation sensitivity, then freezes
+  it before test evaluation. Uses 500 paired slide-cluster bootstrap
+  replicates, seed 42, refitting thresholds on validation resamples and
+  independently resampling test slides. Analysis of saved predictions only;
+  no training or model inference. Output:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/operating-point-transfer-official-seed42-20261208-cpu/`.
+  - **Status:** completed locally on CPU. The output contains three model
+    summaries and six paired test contrasts; all 500 bootstrap replicates
+    were valid. Each model reached validation sensitivity 0.9500. Test
+    sensitivity / specificity / precision were 0.5578 / 0.8666 / 0.8070 for
+    baseline, 0.6139 / 0.9180 / 0.8821 for SimCLR, and 0.2297 / 0.9173 /
+    0.7352 for cross-hospital.
+  - **Test confusion counts (TP / FP / TN / FN):** baseline
+    23,721 / 5,672 / 36,855 / 18,806; SimCLR 26,106 / 3,489 / 39,038 /
+    16,421; cross-hospital 9,770 / 3,519 / 39,008 / 32,757.
+  - **Paired test contrasts:** SimCLR-minus-baseline sensitivity was +0.0561
+    (95% interval [−0.0947, +0.2457]), specificity +0.0513
+    ([−0.0122, +0.2464]), and precision +0.0751 ([+0.0138, +0.2611]).
+    Cross-hospital-minus-baseline sensitivity was −0.3281
+    ([−0.4133, −0.1237]), specificity +0.0506 ([+0.0231, +0.1484]), and
+    precision −0.0718 ([−0.3424, +0.0058]).
+  - **Limitations:** one training seed and one validation/test hospital pair.
+    Intervals resample validation and test slides and refit the threshold in
+    each validation resample; they do not capture training-seed or
+    hospital-population uncertainty. This patch-level comparison is not a
+    clinical threshold recommendation.
+
 - **Dose-path consistency audit, official seed 42** — submitted locally on
   CPU 2026-12-08; no Slurm job ID. Reuses official saved predictions for
   paired SimCLR and cross-hospital models, random and morphology-matched donor
