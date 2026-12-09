@@ -7,13 +7,30 @@ across training seeds or a population of hospitals.
 
 ## Required follow-up: hospital-balanced classifier
 
-**Implemented, not run.** The planned `cross-hospital-balanced` condition
-fine-tunes a classifier from the completed cross-hospital SimCLR checkpoint.
-Its training loader samples with replacement and assigns equal expected
-sampling weight to training hospitals 0/3/4. It does not repeat SimCLR
-pretraining. The recovery command writes to a new run bundle and reuses the
-original run's artifacts by symlink; it does not modify the source run. No
-training job or follow-up analysis has been submitted for this condition.
+**Training submitted; analyses pending.** The planned `cross-hospital-balanced`
+condition fine-tunes a classifier from the completed cross-hospital SimCLR
+checkpoint. Its training loader samples with replacement and assigns equal
+expected sampling weight to training hospitals 0/3/4. It does not repeat
+SimCLR pretraining. The recovery command writes to a new run bundle and reuses
+the original run's artifacts by symlink; it does not modify the source run.
+
+- **Run name:** `hospital-balanced-official-seed42`
+- **Slurm job:** `16209642`, submitted 2026-12-08 22:15 MST; running on
+  `cs-2-1` (`cs2`, one H100 GPU) when checked.
+- **Model/condition:** fine-tuned `cross-hospital-balanced`, initialized from
+  the completed `cross-hospital` SimCLR checkpoint.
+- **Seed/split:** seed 42; official split, training hospitals 0/3/4,
+  validation hospital 1, test hospital 2.
+- **Configuration:** 20 classifier epochs, batch size 128, learning rate
+  3e-4, 4 data-loader workers, one GPU, 4h59m time limit.
+- **Work:** classifier training followed by validation/test prediction and
+  context-sensitivity inference. Test is final evaluation only; it is not
+  used for model selection.
+- **Artifacts:** `/home/gpasion0/nobackup/archive/context-swap/runs/hospital-balanced-official-seed42/`
+- **Logs:** `/home/gpasion0/nobackup/archive/context-swap/logs/hospital-balanced-16209642.out`
+  and `hospital-balanced-16209642.err`.
+- **Status:** running at submission-record time; no completion result or
+  follow-up analysis is recorded yet.
 
 Study closeout remains blocked until every applicable item below is completed
 on the combined bundle, with output paths and findings recorded here:

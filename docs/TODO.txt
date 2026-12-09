@@ -5,8 +5,9 @@
 The previously completed study analyses are recorded in
 [EXPERIMENTS.md](./EXPERIMENTS.md). One required follow-up is now pending:
 
-- [ ] Train and evaluate the `cross-hospital-balanced` classifier using the
-  completed cross-hospital SimCLR checkpoint.
+- [x] Submit the `cross-hospital-balanced` classifier run (Slurm job
+  `16209642`; completion and artifacts still need verification).
+- [ ] Verify successful training/evaluation and the expected output artifacts.
 - [ ] Complete every applicable analysis in the mandatory checklist at the
   top of [EXPERIMENTS.md](./EXPERIMENTS.md), including support for the new
   condition in any applicable analysis tool with a fixed model list.
