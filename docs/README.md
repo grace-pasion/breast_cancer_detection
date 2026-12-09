@@ -12,8 +12,9 @@ Contributor requirements are in [`AGENTS.md`](../AGENTS.md).
 - [Experiment record](./EXPERIMENTS.md) tracks run names, jobs, configurations,
   split provenance, outputs, results, and known gaps. Update it when a job is
   submitted and again when it completes, fails, or is canceled.
-- [Work plan](./TODO.txt) lists proposed follow-up work; items there are not
-  evidence that an experiment has been run.
+- [Study closeout](./TODO.txt) records completed analyses, whether further
+  experiment runs are in scope, and remaining literature-review and writing
+  work.
 - [Course project proposal](./CS674_Final_Project_Proposal.pdf) is the original
   proposal that motivated the work.
 

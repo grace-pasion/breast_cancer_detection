@@ -555,6 +555,29 @@ def test_binary_classifier_projection_removes_direction_component() -> None:
         )
 
 
+def test_binary_classifier_checkpoint_loads_ijepa_encoder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def small_encoder() -> IJEPAEncoder:
+        return IJEPAEncoder(embed_dim=48, depth=1, heads=3)
+
+    original_encoder = small_encoder()
+    checkpoint = {
+        "variant": "ijepa-hospital-projected",
+        "state_dict": BinaryClassifier(
+            original_encoder,
+            hospital_direction=torch.ones(original_encoder.output_dim),
+        ).state_dict(),
+    }
+    monkeypatch.setattr("context_swap.models.IJEPAEncoder", small_encoder)
+
+    model = load_binary_classifier_checkpoint(checkpoint)
+
+    assert isinstance(model.encoder, IJEPAEncoder)
+    assert model.encoder.output_dim == 48
+    assert model.hospital_direction is not None
+
+
 def test_baseline_experiment_writes_metrics_and_checkpoints(tmp_path: Path) -> None:
     splits = CamelyonSplits(
         train=HospitalImageDataset(FakeWildsSubset([0, 0, 3, 3], [0, 1, 0, 1])),
@@ -751,6 +774,109 @@ def test_resume_ijepa_classifier_skips_pretraining_and_writes_metrics(
     assert experiment["test"]["predictions_file"] == "ijepa-test-predictions.npz"
     assert (config.output_dir / "ijepa-classifier.pt").is_file()
     assert (config.output_dir / "results.json").is_file()
+
+
+def test_resume_ijepa_projection_controls_merges_into_completed_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    output_dir = tmp_path / "ijepa"
+    output_dir.mkdir()
+    config = ExperimentConfig(
+        output_dir=output_dir,
+        variants=("ijepa",),
+        batch_size=6,
+        num_workers=0,
+        sensitivity_samples=1,
+        sensitivity_contexts=1,
+        device="cpu",
+    )
+    splits = CamelyonSplits(
+        train=HospitalImageDataset(
+            FakeWildsSubset([0, 0, 3, 3, 4, 4], [0, 1, 0, 1, 0, 1])
+        ),
+        validation=HospitalImageDataset(FakeWildsSubset([1, 1], [0, 1])),
+        test=HospitalImageDataset(FakeWildsSubset([2, 2], [0, 1])),
+    )
+    architecture = {"architecture": "ViT-Base/16", "patch_size": 16}
+    checkpoint_path = tmp_path / "ijepa.pt"
+    pretrained_model = IJEPAModel(
+        embed_dim=48,
+        depth=1,
+        heads=3,
+        predictor_embed_dim=24,
+        predictor_depth=1,
+    )
+    torch.save(
+        {
+            "variant": "ijepa",
+            "seed": config.seed,
+            "configuration": architecture,
+            "state_dict": pretrained_model.state_dict(),
+        },
+        checkpoint_path,
+    )
+    (output_dir / "results.json").write_text(
+        json.dumps(
+            {
+                "seed": config.seed,
+                "experiments": {
+                    "ijepa": {
+                        "training_diagnostics": {"downstream_training_mode": "fine-tuned"}
+                    }
+                },
+            }
+        )
+    )
+    monkeypatch.setattr(
+        "context_swap.train.IJEPAModel",
+        lambda: IJEPAModel(
+            embed_dim=48,
+            depth=1,
+            heads=3,
+            predictor_embed_dim=24,
+            predictor_depth=1,
+        ),
+    )
+    monkeypatch.setattr(
+        context_train,
+        "_training_features",
+        lambda *_args, **_kwargs: (
+            torch.randn(6, 48),
+            [0, 0, 3, 3, 4, 4],
+        ),
+    )
+    monkeypatch.setattr(context_train, "_hospital_probe_accuracy", lambda *_args: 0.5)
+    captured: dict[str, Any] = {}
+
+    def fake_projection_modes(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        captured["projection_modes"] = args[-1]
+        return {
+            name: {"variant": name}
+            for name in (
+                "ijepa-frozen",
+                "ijepa-hospital-projected",
+                "ijepa-random-projected",
+            )
+        }
+
+    monkeypatch.setattr(context_train, "_run_projection_modes", fake_projection_modes)
+
+    results = context_train.resume_ijepa_projection_controls(
+        splits, config, checkpoint_path
+    )
+
+    assert captured["projection_modes"] == ("none", "hospital", "random")
+    assert set(results["experiments"]) == {
+        "ijepa",
+        "ijepa-frozen",
+        "ijepa-hospital-projected",
+        "ijepa-random-projected",
+    }
+    persisted = json.loads((output_dir / "results.json").read_text())
+    assert persisted["experiments"]["ijepa"]["training_diagnostics"] == {
+        "downstream_training_mode": "fine-tuned"
+    }
 
 
 def test_resume_simclr_projections_reuses_checkpoint_and_completed_outputs(

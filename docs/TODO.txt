@@ -1,5 +1,25 @@
-Remaining work
+# Study closeout
 
-1. Run and verify the seam-sensitivity analysis after the active Slurm job
-   finishes. Use completed SimCLR-frozen and cross-hospital-frozen checkpoints,
-   record the run, and check paired validation outputs and bootstrap intervals.
+## Experiments and analyses
+
+No required analyses or experiment runs remain for the current study. The
+ViT baseline and paired comparison with the baseline and I-JEPA, cue-reliance
+analysis, matched intervention audit, seam-sensitivity analysis, and official
+22-condition dose-response analysis are complete and recorded in
+[EXPERIMENTS.md](./EXPERIMENTS.md).
+
+## Remaining project work
+
+- [ ] Conduct the focused pathology and histopathology literature review
+  described in [PROJECT.md](./PROJECT.md), covering domain generalization,
+  stain/context augmentation, hospital-invariant representations, and
+  feature-direction suppression. Compare the closest methods before making
+  novelty or contribution claims.
+- [ ] Turn [PAPER_OUTLINE.md](./PAPER_OUTLINE.md) into a complete manuscript:
+  draft the abstract and section prose, verify reported values against the
+  experiment log and retained artifacts, and state the study limitations.
+
+These are writing and literature-review tasks, not pending experiment runs.
+The current study has one training seed and one held-out validation and test
+hospital; additional seeds or hospitals would be a separate scope decision,
+not part of the current closeout.

@@ -5,7 +5,11 @@
 **Do Spatial Context Swaps and Hospital-Direction Suppression Improve
 Out-of-Hospital Breast Cancer Detection?**
 
-## Abstract (write after the experiments)
+This is a manuscript scaffold, not a completed paper. The experiment phase is
+complete; the remaining literature-review and writing tasks are tracked in
+[TODO.txt](./TODO.txt).
+
+## Abstract (to draft)
 
 1. **Problem:** Camelyon17 patch classifiers may rely on hospital-specific
    context that does not transfer to unseen hospitals.
@@ -15,9 +19,13 @@ Out-of-Hospital Breast Cancer Detection?**
 3. **Methods:** Summarize the official WILDS split, the ResNet-18/SimCLR
    conditions, the projection controls, the fixed training protocol, and the
    primary interaction.
-4. **Results:** Insert the actual number of seeds, validation interaction and
-   slide-cluster interval, calibration results, and final held-out test
-   metrics. Do not write a result before its run completes.
+4. **Results:** The official-split analysis uses one training seed. The
+   validation AUROC interaction was −0.00061 (95% paired slide-cluster
+   bootstrap interval [−0.00122, +0.00054], 500 replicates), which is
+   inconclusive. The hospital-direction projection reduced training-only
+   hospital-probe accuracy but did not meaningfully improve tumor AUROC.
+   Report the completed calibration and held-out test metrics as descriptive
+   results for the specified hospitals.
 5. **Conclusion and limitation:** State only what the observed held-out
    hospitals support; note that one validation hospital and one test hospital
    cannot establish generalization across a broad hospital population.
@@ -71,10 +79,9 @@ Use the preregistered validation-hospital AUROC interaction:
 Explain the sign convention and report its paired slide-cluster bootstrap
 interval and valid-replicate count. Treat it as a comparison of these
 conditions on this validation hospital, not an estimate of effects across
-hospitals. When multiple validation folds have all four conditions, report the
-interaction and paired interval separately for each fold, note any missing
-conditions, and describe direction consistency without pooling folds into a
-hospital-population estimate.
+hospitals. The exploratory alternate fold lacks two required SimCLR
+conditions, so its primary interaction is not estimable; do not pool it with
+the official fold.
 
 ### 3.4 Secondary outcomes and diagnostics
 
@@ -95,15 +102,32 @@ hospital pair.
 
 ## 4. Experimental results
 
-Fill from completed result artifacts; retain all seeds and conditions.
+The table reports the official WILDS split (training hospitals 0/3/4,
+validation hospital 1, test hospital 2), training seed 42. The intervals in
+the primary interaction analysis resample slides within this run; they are
+not across-seed uncertainty.
 
-| Method / condition | Seeds completed | Validation AUROC | Test AUROC | Validation Brier | Test Brier |
+| Method / condition | Training seed | Validation AUROC | Test AUROC | Validation Brier | Test Brier |
 |---|---:|---:|---:|---:|---:|
-| Supervised baseline | — | — | — | — | — |
-| SimCLR, frozen head | — | — | — | — | — |
-| Cross-hospital, frozen head | — | — | — | — | — |
-| SimCLR + hospital projection | — | — | — | — | — |
-| Cross-hospital + hospital projection | — | — | — | — | — |
+| Supervised baseline | 42 | 0.9522 | 0.7926 | 0.0958 | 0.2784 |
+| ViT-Base/16, random initialization | 42 | 0.8760 | 0.7449 | 0.1553 | 0.2476 |
+| SimCLR, frozen head | 42 | 0.8802 | 0.8326 | 0.1756 | 0.2269 |
+| Cross-hospital, frozen head | 42 | 0.7821 | 0.7045 | 0.2079 | 0.2393 |
+| SimCLR + hospital projection | 42 | 0.8807 | 0.8332 | 0.1759 | 0.2249 |
+| Cross-hospital + hospital projection | 42 | 0.7819 | 0.7026 | 0.2071 | 0.2413 |
+
+The primary validation AUROC interaction was **−0.00061** (95% paired
+slide-cluster bootstrap interval **[−0.00122, +0.00054]**, 500/500 valid
+replicates). Because the interval includes zero, the result is inconclusive;
+it does not support a reliable interaction benefit. The ViT-Base/16
+capacity-control validation AUROC was lower than the ResNet-18 baseline
+(difference −0.0762, 95% paired slide-bootstrap interval
+[−0.2630, −0.0079]). I-JEPA's validation AUROC exceeded ViT by 0.0601, but
+its paired interval included zero [−0.0229, +0.2570]. These are single-seed,
+single-validation-hospital comparisons and do not estimate seed or
+hospital-population variability. The ViT capacity control was not part of the
+primary projection interaction. Full paired comparisons and supporting
+diagnostics are recorded in the [experiment log](./EXPERIMENTS.md).
 
 ### Training-only layer-wise representation probes
 
@@ -166,7 +190,7 @@ uncertainty details.
 
 ### Exploratory context dose-response pilot
 
-The post-hoc pilot below is separate from the main repeated-seed/fold results
+The post-hoc pilot below is separate from the main official-split results
 above. It uses training seed 43, training hospitals 0, 1, and 3, validation
 hospital 4, test hospital 2, and a deterministic sample of 512 patches from
 each held-out split. Donors came only from training hospitals. The 100%
@@ -181,20 +205,21 @@ donor conditions.
 | Cross-hospital | Validation (hospital 4) | 0.173 | 0.534 | 0.382 |
 | Cross-hospital | Test (hospital 2) | 0.636 | 0.498 | 0.621 |
 
-These sample estimates show different responses across models, held-out
+These point estimates show different responses across models, held-out
 hospitals, and donor conditions. In particular, full replacement does not
 produce a uniform AUROC change. The pilot is descriptive: one model-training
-seed, one validation/test hospital pair, 512 sampled patches per split, and
-no confidence intervals. It does not establish a causal mechanism or
-generalization across hospitals. Full per-dose AUROC, AUPRC, Brier, prediction
-change, and feature-distance results are in the run's
+seed, one validation/test hospital pair, and 512 sampled patches per split.
+The subsequent slide-bootstrap rerun quantifies within-run sampling
+uncertainty but does not establish a causal mechanism or generalization across
+hospitals. The official-split dose-response analysis covers all 22 completed
+conditions. Full per-dose AUROC, AUPRC, Brier, prediction-change, and
+feature-distance results are in the run's
 `dose-response/metrics.csv`; the main figure is
 `dose-response/dose-response-auroc.svg`.
 
-For each metric, provide per-seed values and the across-seed mean and standard
-deviation. Keep slide-cluster bootstrap uncertainty separate from between-seed
-variation. Provide the primary interaction estimate and valid bootstrap
-replicate count in its own table or figure.
+Keep slide-cluster bootstrap uncertainty distinct from across-run variability;
+the current study has no across-seed estimate. Provide the primary interaction
+estimate and valid bootstrap replicate count in its own table or figure.
 
 ## 5. Discussion
 

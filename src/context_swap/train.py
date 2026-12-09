@@ -812,6 +812,113 @@ def resume_ijepa_classifier(
     return results
 
 
+def resume_ijepa_projection_controls(
+    splits: CamelyonSplits,
+    config: ExperimentConfig,
+    checkpoint_path: Path,
+) -> dict[str, Any]:
+    """Fit frozen I-JEPA heads and projection controls from saved pretraining."""
+    if config.variants != ("ijepa",):
+        raise ValueError("I-JEPA projection recovery requires variants=('ijepa',).")
+    if not config.output_dir.is_dir():
+        raise ValueError(f"I-JEPA output directory does not exist: {config.output_dir}")
+    results_path = config.output_dir / "results.json"
+    if not results_path.is_file():
+        raise FileNotFoundError(f"Completed I-JEPA classifier results are missing: {results_path}")
+    if not checkpoint_path.is_file():
+        raise FileNotFoundError(f"Missing I-JEPA checkpoint: {checkpoint_path}")
+
+    results = json.loads(results_path.read_text())
+    if results.get("seed") != config.seed or "ijepa" not in results.get("experiments", {}):
+        raise ValueError("Existing I-JEPA results do not match the requested seed and model.")
+    if results["experiments"]["ijepa"].get("training_diagnostics", {}).get(
+        "downstream_training_mode"
+    ) != "fine-tuned":
+        raise ValueError("Projection controls require completed fine-tuned I-JEPA results.")
+    control_names = (
+        "ijepa-frozen",
+        "ijepa-hospital-projected",
+        "ijepa-random-projected",
+    )
+    existing_controls = set(results["experiments"]) & set(control_names)
+    if existing_controls:
+        raise FileExistsError(f"I-JEPA projection controls already exist: {sorted(existing_controls)}")
+    artifact_names = [
+        f"{name}-{suffix}"
+        for name in control_names
+        for suffix in (
+            "classifier.pt",
+            "validation-predictions.npz",
+            "test-predictions.npz",
+        )
+    ]
+    existing_artifacts = [
+        name for name in artifact_names if (config.output_dir / name).exists()
+    ]
+    if existing_artifacts:
+        raise FileExistsError(
+            f"I-JEPA projection artifacts already exist: {sorted(existing_artifacts)}"
+        )
+
+    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+    if checkpoint.get("variant") != "ijepa" or checkpoint.get("seed") != config.seed:
+        raise ValueError("The saved I-JEPA checkpoint does not match the requested variant and seed.")
+    architecture = checkpoint.get("configuration")
+    if not isinstance(architecture, dict):
+        raise TypeError("The saved I-JEPA checkpoint has no architecture configuration.")
+
+    device = _resolve_device(config.device)
+    ijepa_model = IJEPAModel()
+    ijepa_model.load_state_dict(checkpoint["state_dict"], strict=True)
+    pretrained_encoder = ijepa_model.context_encoder.to(device)
+    del checkpoint, ijepa_model
+
+    _seed_everything(config.seed)
+    features, sampled_hospitals = _training_features(
+        pretrained_encoder, splits.train, config, device
+    )
+    probe_train_indices, probe_test_indices = _hospital_probe_split(
+        sampled_hospitals, config.seed
+    )
+    hospital_direction = _hospital_direction(
+        features[probe_train_indices],
+        [sampled_hospitals[index] for index in probe_train_indices],
+    )
+    probe_before = _hospital_probe_accuracy(features, sampled_hospitals, config.seed)
+    training_diagnostics = {
+        "pretraining_method": "I-JEPA; loaded from completed pretraining checkpoint",
+        "ijepa_architecture": architecture,
+        "pretraining_checkpoint": str(checkpoint_path),
+        "downstream_resumed_from_checkpoint": True,
+        "downstream_training_mode": "frozen-encoder-linear-head",
+        "hospital_probe_accuracy_before_projection": probe_before,
+        "hospital_direction_training_samples": len(probe_train_indices),
+        "hospital_probe_evaluation_samples": len(probe_test_indices),
+        "hospital_direction_hospitals": sorted(set(sampled_hospitals)),
+        "hospital_projection_variance_fraction": _projection_variance_fraction(
+            features, hospital_direction
+        ),
+    }
+    experiments = _run_projection_modes(
+        "ijepa",
+        splits,
+        config,
+        device,
+        pretrained_encoder,
+        hospital_direction,
+        features,
+        sampled_hospitals,
+        probe_before,
+        training_diagnostics,
+        ("none", "hospital", "random"),
+    )
+    results["experiments"].update(experiments)
+    temporary_path = results_path.with_suffix(".json.tmp")
+    temporary_path.write_text(json.dumps(results, indent=2, sort_keys=True) + "\n")
+    temporary_path.replace(results_path)
+    return results
+
+
 def resume_hospital_addition(
     splits: CamelyonSplits,
     config: ExperimentConfig,

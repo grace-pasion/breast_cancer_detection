@@ -8,6 +8,7 @@ from context_swap.data import load_camelyon17
 from context_swap.train import (
     resume_hospital_addition,
     resume_ijepa_classifier,
+    resume_ijepa_projection_controls,
     resume_simclr_projections,
     run_experiment,
 )
@@ -70,6 +71,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="Skip I-JEPA pretraining and train/evaluate its fine-tuned classifier from a saved checkpoint.",
     )
+    parser.add_argument(
+        "--resume-ijepa-controls-checkpoint",
+        type=Path,
+        help="Fit frozen I-JEPA heads and projection controls into an existing completed I-JEPA run.",
+    )
     return parser
 
 
@@ -103,6 +109,7 @@ def main() -> None:
             or args.prior_training_log is not None
             or args.resume_hospital_addition_checkpoint is not None
             or args.resume_ijepa_checkpoint is not None
+            or args.resume_ijepa_controls_checkpoint is not None
         ):
             parser.error("Checkpoint recovery cannot be combined with --prepare-data-only.")
         for split_name, split in (
@@ -123,6 +130,7 @@ def main() -> None:
         args.resume_simclr_checkpoint,
         args.resume_hospital_addition_checkpoint,
         args.resume_ijepa_checkpoint,
+        args.resume_ijepa_controls_checkpoint,
     )
     if sum(checkpoint is not None for checkpoint in recovery_checkpoints) > 1:
         parser.error("Select only one checkpoint recovery option.")
@@ -158,6 +166,19 @@ def main() -> None:
             splits,
             config,
             args.resume_ijepa_checkpoint,
+        )
+        print(f"\nSaved metrics to {config.output_dir / 'results.json'}")
+        print(f"Completed variants: {', '.join(results['experiments'])}")
+        return
+    if args.resume_ijepa_controls_checkpoint is not None:
+        if config.variants != ("ijepa",):
+            parser.error("I-JEPA projection recovery requires exactly --variants ijepa.")
+        if args.prior_training_log is not None:
+            parser.error("I-JEPA projection recovery cannot be combined with --prior-training-log.")
+        results = resume_ijepa_projection_controls(
+            splits,
+            config,
+            args.resume_ijepa_controls_checkpoint,
         )
         print(f"\nSaved metrics to {config.output_dir / 'results.json'}")
         print(f"Completed variants: {', '.join(results['experiments'])}")

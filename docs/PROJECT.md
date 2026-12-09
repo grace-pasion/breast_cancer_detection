@@ -14,33 +14,36 @@ hypothesis to test, not an established result.
 
 ## Experiments already in the project
 
-The current implementation uses ResNet-18 on 96 × 96 Camelyon17-WILDS patches.
-Its six implemented variants are:
+The main context-swap classifiers use ResNet-18 on 96 × 96 Camelyon17-WILDS
+patches. The implemented model families are:
 
 1. **Baseline:** supervised ResNet-18 trained from scratch.
-2. **SimCLR:** ordinary SimCLR pretraining, then supervised tumor
+2. **ViT baseline:** the I-JEPA ViT-Base/16 backbone trained directly with
+   tumor labels; the official seed-42 run is complete and recorded in the
+   experiment log.
+3. **SimCLR:** ordinary SimCLR pretraining, then supervised tumor
    classification.
-3. **Same-hospital context swap:** SimCLR positives keep the center 32 × 32
+4. **I-JEPA:** masked-prediction pretraining followed by supervised tumor
+   classification.
+5. **Same-hospital context swap:** SimCLR positives keep the center 32 × 32
    pixels and replace the surrounding ring using a donor from the same
    training hospital.
-4. **Cross-hospital context swap:** the same construction, using a donor from
+6. **Cross-hospital context swap:** the same construction, using a donor from
    a different training hospital.
-5. **Hospital-diverse context swap:** both positive views preserve the same
+7. **Hospital-diverse context swap:** both positive views preserve the same
    center and use rings from two distinct non-source training hospitals.
-6. **Morphology-matched context swap:** pair the original view with a view
+8. **Morphology-matched context swap:** pair the original view with a view
    whose donor ring comes from a different training hospital and matches a
    coarse 4 × 4 tissue-occupancy descriptor.
 
 The ordinary, cross-hospital, hospital-diverse, and morphology-matched
-pretraining encoders are also compared with fine-tuning and frozen-encoder
-heads using no projection, a training-derived hospital direction, and a
-random direction. Prediction sidecars retain ordered sample IDs, labels,
-hospital IDs, slide IDs, and probabilities for paired analysis. The multi-run
-summarizer checks run completeness, seed uniqueness, configuration equality,
-and prediction alignment before computing per-seed and mean/std results and
-paired slide-cluster bootstrap intervals. It resamples whole slides within
-each hospital and records the number of valid replicates. These code paths are
-implemented; full-scale training and multi-seed estimates remain to be run.
+pretraining encoders were compared with fine-tuned and frozen-encoder heads,
+including no-projection, hospital-direction, and random-direction controls.
+The official seed-42 results cover 22 completed conditions, including four
+I-JEPA conditions. Prediction sidecars retain ordered sample IDs, labels,
+hospital IDs, slide IDs, and probabilities for paired analysis. Slide-cluster
+bootstrap intervals quantify within-run sampling uncertainty. They do not
+estimate variation across training seeds or a population of hospitals.
 
 The official split is retained: hospitals 0, 3, and 4 for training, hospital 1
 for out-of-distribution validation, and hospital 2 for test. Context donors
@@ -66,17 +69,19 @@ this hospital pair and seed, with intervals conditional on the fitted
 validation temperatures; it does not establish transfer to hospitals
 broadly. Full outputs and limitations are in the [experiment record](./EXPERIMENTS.md).
 
-## Proposed additions
+## Completed analyses and scope
 
 ### Primary extension: test whether the two interventions interact
 
-Compare ordinary SimCLR, the existing cross-hospital context swap, and the
-new hospital-diverse positive views. For each pretraining family, compare
+The official seed-42 run compared ordinary SimCLR and cross-hospital context
+swapping. For each available pretraining family, it compared
 frozen-encoder linear heads using no projection, hospital-direction
 projection, and random-direction projection. The existing end-to-end
 fine-tuned classifier remains as a reference. This separates the projection
 effect from encoder fine-tuning and tests whether spatial and representation
-interventions are complementary or redundant.
+interventions are complementary or redundant. The primary validation AUROC
+interaction was −0.00061 (95% paired slide-bootstrap interval
+[−0.00122, +0.00054], 500 replicates), which is inconclusive.
 
 Estimate the hospital direction from the leading between-hospital centroid
 variation in training features only. The random-direction projection is a
@@ -95,12 +100,11 @@ alongside the hospital-direction projection.
 
 ### Mechanism analysis: connect image context to representation shifts
 
-For the same held-out image center, create several views with different
-training-donor rings. Measure (a) the change in tumor probability and (b) the
-distance or direction of the corresponding feature-representation changes.
-Separately, fit a hospital probe on representations from training hospitals
-only. Test whether context-swap pretraining reduces both hospital-probe
-accuracy and representation changes caused by swapping the ring.
+The completed mechanism analyses created views of the same held-out image
+center with different training-donor rings. They measured tumor-probability
+and feature-representation changes and evaluated a hospital probe using
+training-hospital representations only. The analyses compare how context-swap
+pretraining changes those responses.
 
 As a focused analysis, compare the feature displacement caused by changing a
 ring with the hospital-discriminative direction estimated from training data.
@@ -122,13 +126,15 @@ At the final ResNet layer, hospital macro-AUROC / tumor AUROC was 0.898 / 1.000
 for SimCLR, 0.804 / 1.000 for cross-hospital context swapping, and 0.788 /
 0.998 for hospital-diverse context swapping. Hospital information remained
 readable in early stages: stem and layer-1 hospital AUROC ranged from 0.947 to
-0.987 across these ResNet conditions. For the frozen hospital-projected
-checkpoints, final-layer hospital AUROC was 0.901 for SimCLR and 0.802 for
-cross-hospital pretraining, similar to the corresponding unprojected
-checkpoints (0.898 and 0.804); tumor-probe AUROC was lower at 0.858 and 0.756.
-Thus, this probe split did not show a reduction in hospital predictability
-from projection, and the tumor-signal decrease should not be read as evidence
-of successful hospital removal.
+0.987 across these ResNet conditions. For the frozen hospital-projected checkpoints, final-output hospital AUROC
+was 0.807 for SimCLR and 0.553 for cross-hospital pretraining, compared with
+0.898 and 0.804 for the unprojected checkpoints. Tumor-probe AUROC was also
+lower after projection (0.852 and 0.761, versus 1.000 and 1.000). The
+unprojected values describe the encoder output used by the classifier; the
+projected values include the projection applied at that output. Thus, this
+probe split showed reduced hospital predictability after projection, alongside
+a reduction in tumor predictability. These results are descriptive and do not
+establish that projection improves held-out hospital performance.
 
 These are descriptive probes on one training seed and one slide split within
 the seen training hospitals. They are not validation/test performance,
@@ -138,7 +144,7 @@ sample manifest are in the [experiment record](./EXPERIMENTS.md).
 
 ### Primary extension: hospital-conditioned context dose-response
 
-The post-hoc `context_swap.dose_response` analysis now varies the fraction of
+The completed post-hoc `context_swap.dose_response` analysis varies the fraction of
 the outer ring replaced while keeping each held-out patch's center and label
 fixed. It uses nested, outer-to-inner context shells at requested doses of
 0%, 25%, 50%, 75%, and 100%, and reports the realized pixel fractions because
@@ -157,10 +163,11 @@ Brier score, prediction change, and feature distance, using the same slide
 resamples across doses and donor conditions. These intervals describe
 within-run slide-sampling uncertainty only and are conditional on the sampled
 patches and chosen donors; they do not capture training-seed or
-hospital-population uncertainty. The original pilot artifacts predate this
-analysis and remain point estimates until rerun. Analyze separate completed
-folds and seeds before making broad claims, and continue to treat coarse
-occupancy matching as a proxy rather than semantic histomorphology.
+hospital-population uncertainty. The official-split analysis covered all 22
+completed conditions; the alternate-fold analysis covered 11 available
+classifiers. There is no cross-seed estimate, and results do not establish
+performance across a population of hospitals. Coarse occupancy matching is a
+proxy, not semantic histomorphology.
 
 To assess dependence on the sampled donor images, `--donor-replicates` repeats
 donor selection while keeping the source patches, model, donor hospital, and
@@ -183,28 +190,43 @@ across training seeds or hospitals.
 
 #### Completed exploratory pilot
 
-The first post-hoc GPU run used training seed 43, training hospitals 0, 1, and
+The exploratory post-hoc GPU run used training seed 43, training hospitals 0, 1, and
 3, validation hospital 4, and test hospital 2. It evaluated the baseline and
 cross-hospital classifiers on the same deterministic sample of 512 patches
 from each held-out split. Donors were drawn only from the three training
 hospitals. Dose-specific AUROC summaries and interpretation are recorded in
 the [paper outline](./PAPER_OUTLINE.md#exploratory-context-dose-response-pilot);
-they are single-fold sample estimates without confidence intervals, not
-repeated-fold evidence or estimates of performance across hospitals.
+they are single-fold sample estimates and do not estimate performance across
+hospitals.
 
 ### Supporting diagnostic: center versus context
 
-Compare model predictions on center-only and context-only views to understand
+The alternate-fold run compared model predictions on center-only and
+context-only views to understand
 which region carries tumor-predictive and hospital-predictive information.
 Treat this as a cue-reliance diagnostic, not a primary performance result:
 masking can create artificial boundaries. Use a fixed procedure across model
 variants and do not use this diagnostic to select or relabel test examples.
+The official-split, inference-only analysis of these views completed as Slurm
+job 16113044 on 512 validation patches. Its mean-filled masks remain
+artificial perturbations, and its results must not be pooled with the
+alternate-fold trained controls; see the [experiment record](./EXPERIMENTS.md).
+
+The matched intervention audit completed as Slurm job 16113039. It
+evaluates the same official validation patches and training donors under the
+mean-filled cue views and hard/feathered context swaps, so the perturbation
+conditions can be compared on paired inputs. Report donor hospitals
+separately, interpret mean-filled views as artificial perturbations, and do
+not treat seam sensitivity as evidence of causality. Its implementation
+reuses the cue-view builder and official-split guard from
+[`cue_reliance.py`](../src/context_swap/cue_reliance.py). No model is trained
+and the test split is not evaluated; results and limitations are recorded in
+the [experiment record](./EXPERIMENTS.md).
 
 ### Additional hospital-focused SimCLR augmentations
 
-These are more directly tied to the cross-hospital question than generic stain
-or scale augmentation. Keep them as separate conditions in the comparison;
-do not combine them into one augmentation.
+The completed study kept these hospital-focused conditions separate from
+generic stain or scale augmentation:
 
 - **Hospital-diverse positive views:** construct both SimCLR views around the
   same center, but use ring donors from two distinct training hospitals, both
@@ -219,80 +241,43 @@ do not combine them into one augmentation.
   occupancy descriptor, a seeded training-only candidate pool, uniform
   selection of a non-source donor hospital, and the nearest eight candidate
   rings by Euclidean descriptor distance. This is a label-free, coarse
-  occupancy proxy—not validated histomorphology matching—and should be
-  compared with random cross-hospital donors.
-- **Multi-hospital ring mosaics (exploratory):** compose a ring from sectors
-  donated by multiple training hospitals. Compare with a same-hospital mosaic
-  and inspect for seam artifacts. Because mosaics may look unrealistic, treat
-  this as a secondary stress test rather than a core method unless the
-  artifact checks are convincing.
+  occupancy proxy—not validated histomorphology matching—and was compared
+  with random cross-hospital donors.
 
-All donor selection and augmentation must use training data only and preserve
-the center and its label. The morphology-matched pilot is now implemented as a
-separate family; do not add it retroactively to already-submitted Slurm jobs.
-These are hypotheses, not claims that the individual augmentations are
-unprecedented. Prioritize hospital-diverse views first; they are the most
-direct and easiest to compare with the current cross-hospital condition.
-
-### Repeated-seed analysis
-
-The training scripts accept an explicit non-negative seed and retain the
-default of 42. Each validation/test prediction artifact saves stable WILDS
-sample IDs, labels, hospital IDs, slide IDs, and probabilities in dataset
-order. The multi-run summarizer refuses incomplete runs, duplicate seeds,
-mismatched configurations, or misaligned sample metadata. It emits per-seed
-metrics, mean/std across seeds, and paired slide-cluster bootstrap intervals
-for comparisons against the supervised baseline and for
-projection-versus-frozen-head contrasts. Bootstrap resampling draws whole
-slides within each hospital and uses the same sampled patches for each method
-within a replicate. Replicates with undefined metrics are excluded and their
-valid count is reported. The analyzer also reports calibration and
-morphology-match diagnostics and creates a shareable HTML report with scalable
-SVG plots. A single completed run can be explored, but its intervals do not
-capture run-to-run seed variability.
+All donor selection and augmentation used training data only and preserved
+the center and its label. Hospital-diverse and morphology-matched views were
+evaluated as separate families.
 
 ### 2. RePe-style hospital-direction suppression
 
-Treat “RePe” as a representation-engineering-inspired intervention and state
-the exact procedure in the paper. Freeze each trained encoder, extract
-representations from **training hospitals only**, and derive a
-hospital-discriminative direction as the leading direction of
-between-hospital centroid variation using hospital IDs 0, 3, and 4. Project
-that component out before fitting a frozen-encoder tumor head. Compare with an
-unprojected frozen-encoder head and a random-direction projection, and report
-tumor performance and hospital-probe accuracy before and after projection.
+The completed hospital-direction analysis is representation-engineering-
+inspired, not a reproduction of RePe. It estimated the leading direction of
+between-hospital centroid variation from training representations for
+hospitals 0, 3, and 4, then fitted frozen-encoder tumor heads with that
+component removed. Unprojected and random-direction controls were included.
+Validation and test data were not used to estimate the direction. Results and
+the exact procedure are recorded in the experiment log.
 
-Do not use validation/test features or labels to estimate the direction or tune
-the projection. Treat the choice of direction estimator and projection
-strength as a pre-registered design decision; if it is tuned, use training
-data only. Call it “RePe-style” unless the procedure matches a cited RePe
-method precisely.
+### Completed projection-strength frontier
 
-### Projection-strength frontier
+The inference-only analysis evaluated partial removal strengths from zero to
+full removal against matched random-direction controls for five completed
+SimCLR-family encoders. It extracted training and validation features, fitted
+lightweight logistic-regression tumor heads, and reported validation AUROC
+against training-only hospital-probe accuracy. The seed-42 analysis contains
+50 validation-only rows and no test evaluation or bootstrap intervals; its
+small differences are descriptive.
 
-An inference-only analysis now evaluates partial removal strengths from zero
-to full removal, against matched random-direction controls. It extracts
-training and validation features from completed SimCLR-family checkpoints,
-fits lightweight logistic-regression tumor heads, and reports validation AUROC
-against training-only hospital-probe accuracy. This makes the trade-off
-visible without repeating pretraining or fine-tuning. Candidate strength
-selection is validation-only; test evaluation is opt-in and limited to the
-single strength selected from validation. This analysis is implemented but
-has not been run, so it is not evidence that partial suppression improves
-generalization.
+### ViT baseline status
 
-### 3. Two class-method candidates
-
-- **GroupDRO:** optimize worst-group training loss over the three training
-  hospitals; compare with ordinary ERM. This directly tests robustness to
-  hospital groups.
-- **CORAL-style alignment:** align feature statistics across training
-  hospitals, then use the same tumor-classification protocol.
-
-Confirm that both methods are in the course material before implementation.
-If not, substitute a method explicitly covered in class (for example, Model
-Soup) and explain why it tests the same research question. These methods use
-training hospital IDs only.
+The `vit-baseline` training path has focused test coverage, and the official
+seed-42 run is complete. It achieved validation AUROC 0.8760 and test AUROC
+0.7449, below the ResNet-18 supervised baseline on both held-out splits. The
+paired validation AUROC difference versus the baseline was −0.0762 (95%
+slide-bootstrap interval [−0.2630, −0.0079]); I-JEPA minus ViT was +0.0601
+([-0.0229, +0.2570]), which is inconclusive. These single-seed, single-fold
+results are descriptive; full metrics and paired comparisons are in the
+experiment log.
 
 ### 4. Dataset sanity check (training-only spot check)
 
@@ -327,12 +312,12 @@ any validation or test images.
 
 ## Comparison protocol
 
-For an interpretable study, keep the official splits, ResNet-18 backbone,
-classifier head, optimizer, training budget, preprocessing, and evaluation
-metrics fixed across methods wherever method requirements allow. Use the same
-seed set and report variability across seeds. Select hyperparameters using
-training data and the held-out validation hospital only; evaluate the test
-hospital once for final reporting.
+For interpretation, keep the official split and report the completed seed-42
+conditions separately. The alternate fold is exploratory and is not pooled
+with the official run. Results and slide-bootstrap intervals are conditional
+on the observed run; they do not estimate training-seed or hospital-population
+variability. Select hyperparameters using training data and the held-out
+validation hospital only; reserve test results for final reporting.
 
 ### Primary comparison
 
@@ -381,12 +366,13 @@ evidence on the specified held-out hospitals, not as proof of generalization to
 hospitals broadly. Use validation for decisions and reserve the test hospital
 for final evaluation.
 
-## Work plan
+## Study closeout
 
-The remaining seam-sensitivity analysis is tracked in [TODO.txt](./TODO.txt).
-It uses completed checkpoints without additional model training, keeps the
-official test hospital out of method selection, and reports slide-cluster
-intervals as within-run sampling uncertainty only.
+The seam-sensitivity analysis, all-22-condition official dose-response
+analysis, ViT-baseline training, paired ViT comparison, cue-reliance analysis,
+and matched intervention audit are complete. No further experiment runs are
+planned for the current study. The remaining work is the focused literature
+review and manuscript drafting listed in the [closeout record](./TODO.txt).
 
 ## Novelty and scope
 
@@ -416,19 +402,14 @@ supports that claim.
   Survey”](https://doi.org/10.1109/TPAMI.2022.3195549), *IEEE Transactions on
   Pattern Analysis and Machine Intelligence*, 2022. Broad domain-generalization
   context; not a substitute for a focused pathology literature search.
-- S. Sagawa et al. [“Distributionally Robust Neural Networks for Group Shifts:
-  On the Importance of Regularization for Worst-Case
-  Generalization”](https://arxiv.org/abs/1911.08731), 2020. GroupDRO candidate.
-- B. Sun and K. Saenko. [“Deep CORAL: Correlation Alignment for Deep Domain
-  Adaptation”](https://arxiv.org/abs/1607.01719), 2016. CORAL candidate.
 - A. Zou et al. [“Representation Engineering: A Top-Down Approach to AI
   Transparency”](https://arxiv.org/abs/2310.01405), 2023. This work is
   LLM-focused; it motivates representation-direction language but is not the
   same as this project's hospital-direction projection.
 
 The citations are also collected in [`references.bib`](./references.bib).
-This is a starting bibliography, not a systematic novelty review. Before
-making a novelty claim, search specifically for pathology and histopathology
-domain generalization, stain/context augmentation, hospital-invariant
+This is a starting bibliography, not a systematic novelty review. The focused
+search still to be completed should cover pathology and histopathology domain
+generalization, stain/context augmentation, hospital-invariant
 representations, and feature-direction suppression, then compare the closest
-methods and their evaluation protocols.
+methods and their evaluation protocols before making a novelty claim.

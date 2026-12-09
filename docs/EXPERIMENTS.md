@@ -197,9 +197,12 @@ across training seeds or a population of hospitals.
   `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-resub-b200-20261122-5h/validation-to-test-calibration-transfer-official-seed42-20261206-cpu/`.
 
 - **Layer-wise training-only representation probes, seed 42** — local Tesla
-  T4 attempt; no Slurm job ID. It failed before feature extraction because the
-  local CUDA driver returned `CUDA_ERROR_DEVICE_UNAVAILABLE`. No analysis
-  artifacts were created.
+  T4 attempt; no Slurm job ID. Run name
+  `layerwise-representation-probes-official-seed42-20261206-t4`; intended
+  output directory
+  `/home/gpasion0/nobackup/archive/context-swap/runs/layerwise-representation-probes-official-seed42-20261206-t4/`.
+  It failed before feature extraction because the local CUDA driver returned
+  `CUDA_ERROR_DEVICE_UNAVAILABLE`; no analysis artifacts were created.
 - **Layer-wise training-only representation probes, initial Slurm run, seed
   42** — job 16136419 on `cs3` (one B200 GPU, 4 CPUs, 24 GiB), run
   `layerwise-representation-probes-official-seed42-20261206-cs3`. It evaluated
@@ -221,14 +224,13 @@ across training seeds or a population of hospitals.
   seed, and slide-group holdout, with a 2,000-iteration probe limit and
   per-result convergence tracking. Completed successfully in 54 seconds:
   all 116 layer/task probes converged (maximum observed 500 iterations).
-  Final-layer hospital macro-AUROC / tumor AUROC was 0.898 / 1.000 for
+  Final-layer hospital AUROC / tumor AUROC was 0.898 / 1.000 for
   SimCLR, 0.804 / 1.000 for cross-hospital, and 0.788 / 0.998 for
-  hospital-diverse. The hospital-projected SimCLR and cross-hospital models
-  scored 0.901 / 0.858 and 0.802 / 0.756, respectively; hospital AUROC was
-  similar to the corresponding unprojected checkpoints (0.898 and 0.804), so
-  this split did not show reduced hospital predictability from projection.
-  Stem and layer-1 hospital AUROC ranged from 0.947 to 0.987 across those
-  ResNet context conditions. These are descriptive probes on held-out slides
+  hospital-diverse. The corresponding hospital-projected models scored
+  0.807 / 0.852 and 0.553 / 0.761, respectively. On this held-out training-
+  slide probe split, projection reduced hospital AUROC but also reduced tumor
+  AUROC. Stem and layer-1 hospital AUROC ranged from 0.947 to 0.987 across
+  those ResNet context conditions. These are descriptive probes on held-out slides
   from the seen training hospitals; they do not measure performance on the
   WILDS validation/test hospitals or estimate seed/hospital-population
   uncertainty. The CSV's `test_samples`
@@ -339,6 +341,55 @@ across training seeds or a population of hospitals.
     13 changed the estimate most (absolute change 0.000566), leaving it at
     −0.000048. These are influence diagnostics, not confidence intervals; the
     range is conditional on this single validation hospital and training seed.
+- **ViT baseline, seed 42** — Slurm training job 16110392 and dependent
+  analysis job 16110393 completed successfully on `cs3`. Official WILDS split
+  (training hospitals 0/3/4, validation hospital 1, test hospital 2). This
+  is the randomly initialized ViT-Base/16 capacity control trained directly
+  with tumor labels: 20 classifier epochs, batch size 128, learning rate
+  3e-4. It does not use I-JEPA pretraining. Output:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/vit-baseline-official-seed42-20261206/vit-baseline/`.
+  - **Status:** training completed in 4:06:33; analysis completed in 00:49.
+    Ordered prediction artifacts contain all 34,904 validation and 85,054
+    test examples with sample, hospital, slide, and label IDs. Validation:
+    AUROC 0.8760, AUPRC 0.8872, Brier 0.1553; test: AUROC 0.7449, AUPRC
+    0.7023, Brier 0.2476. Context sensitivity over 512 centers/five contexts:
+    mean absolute probability change 0.4393 (validation) and 0.4138 (test).
+    Test metrics are descriptive, not for model selection.
+- **Paired ViT capacity-control comparison, seed 42** — local CPU analysis
+  of aligned baseline, I-JEPA, and ViT-Base/16 randomly initialized
+  predictions on the official WILDS split. It calculated paired whole-slide
+  bootstrap contrasts for validation and test predictions using 500
+  replicates, seed 42; no training or inference. Output:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/vit-baseline-paired-analysis-seed42-20261206/`.
+  - **Status:** the source predictions match exactly by sample, hospital,
+    slide, and label IDs on both splits. The report contains six model/split
+    metric rows and 12 paired AUROC/AUPRC contrasts. On validation, ViT minus
+    baseline AUROC was −0.0762 (95% paired slide-bootstrap interval
+    [−0.2630, −0.0079]); I-JEPA minus ViT AUROC was +0.0601
+    ([-0.0229, +0.2570]). Both intervals are conditional on this single
+    training seed and held-out hospital; the latter includes zero. Test
+    contrasts are descriptive only and were not used for model selection.
+- **Matched cue-mask/context-swap intervention audit, seed 42** — Slurm job
+  16113039 completed on `cs2` (one H100 GPU, 4 CPUs, 24 GiB, 2-hour limit).
+  Uses the completed official seed-42 run `context-swap-resub-b200-20261122-5h`
+  (training hospitals 0/3/4, validation hospital 1, test hospital 2) and its
+  four frozen SimCLR/cross-hospital checkpoints. Evaluates 512 validation
+  sources with one donor from each training hospital, across original,
+  center-only, context-only, hard-swap, 4-pixel feathered, and 8-pixel
+  feathered views; uses 500 paired slide-bootstrap replicates. Inference only:
+  no training and no test evaluation. Output:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-resub-b200-20261122-5h/intervention-audit-official-seed42-20261206/`.
+  - **Status:** completed successfully. Outputs contain 36,864 aligned
+    prediction rows, 288 metric rows, 240 paired contrasts, and 500/500 valid
+    slide-bootstrap replicates. For frozen SimCLR, AUROC was 0.900 original,
+    0.702 center-only, and 0.858 context-only; across the three donor
+    hospitals, hard swaps ranged 0.490–0.586 and 8-pixel feathered swaps
+    ranged 0.609–0.656. For frozen cross-hospital SimCLR, AUROC was 0.821
+    original, 0.819 center-only, and 0.283 context-only; hard and feathered
+    swaps ranged 0.818–0.820 across donor hospitals. These are single-seed
+    results on 512 sampled patches from 10 validation slides. Mean-filled
+    masks and swaps are perturbations; these results do not establish causal
+    effects or hospital-population generalization.
 - **Context-by-projection full CPU analysis, seed 42** — run
   `context-projection-interaction-official-seed42-20261204-cpu-full`; official
   WILDS split (train hospitals 0/3/4, validation hospital 1, test hospital 2);
@@ -447,6 +498,21 @@ across training seeds or a population of hospitals.
     interval [0.4843, 0.6076]; 482 valid replicates). Intervals describe
     within-run slide-sampling uncertainty and are conditional on the sampled
     patches and selected donors.
+- **Dose response across all alternate-fold classifiers, seed 43** — Slurm
+  job 16072358 submitted to `cs2` on 2026-12-04. Expands the earlier
+  baseline/cross-hospital dose analysis to all 11 available classifiers in
+  `context-swap-generalization-pilot-fold4-test2-seed43` (including frozen,
+  projected, layer-4, center/context-only, stain, and H&E-augmented
+  conditions). Uses 512 patches per held-out split, five context doses,
+  random and occupancy-matched donors from training hospitals 0/1/3, and 500
+  paired slide-bootstrap replicates. Inference only; no training. Output:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-generalization-pilot-fold4-test2-seed43/dose-response-all-classifiers-20261204/`.
+  - **Status:** job 16072358 completed successfully. Outputs contain 682
+    model/split/donor/dose metric rows and 349,184 predictions across all 11
+    classifiers. The requested 500 whole-slide replicates were used; some
+    AUROC/AUPRC intervals have fewer valid replicates when resamples contain
+    only one class. Brier and prediction-change intervals have 500 valid
+    replicates.
 - **Donor-selection sensitivity rerun, seed 43** — completed local CPU
   inference (no Slurm job); reused baseline and cross-hospital checkpoints
   from the same alternate fold. Validation hospital 4 only; 512 fixed source
@@ -484,6 +550,36 @@ across training seeds or a population of hospitals.
     ([−0.0023, +0.0235]). Intervals describe within-run slide-sampling
     uncertainty only and do not estimate seed or hospital-population
     variability.
+- **Confidence-ranked selective prediction across all alternate-fold
+    classifiers, seed 43** — completed locally on CPU; no training. Reuses all
+    11 aligned model prediction sets from
+    `context-swap-generalization-pilot-fold4-test2-seed43`, with validation
+    hospital 4 and test hospital 2; 500 whole-slide bootstrap replicates, seed
+    42, confidence `max(p, 1 - p)`, and coverage grid 5%–100%. Test results are
+    descriptive only. Output:
+    `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-generalization-pilot-fold4-test2-seed43/selective-prediction-all-models-20261204-cpu/`.
+    - **Outputs:** 462 model/split/hospital/metric rows and 420 paired
+      model-minus-baseline rows. All 500 bootstrap replicates were valid.
+- **Combined official-split summary across 22 conditions, seed 42** — completed
+    locally on CPU; combines the 18 existing baseline/SimCLR-family conditions
+    with fine-tuned, frozen, hospital-projected, and random-projected I-JEPA.
+    The combined input passed exact validation/test alignment checks for sample,
+    hospital, slide, and label IDs. Output:
+    `/home/gpasion0/nobackup/archive/context-swap/runs/official-all-model-analysis-seed42-20261204/`.
+    - **Outputs:** 44 per-seed model/split rows; 132 metric-summary rows; 124
+      paired-difference rows across 31 comparisons; 132 per-hospital metric
+      rows; 440 calibration-bin rows; context-sensitivity summaries and HTML
+      report. All paired-difference intervals use 500 slide-bootstrap
+      replicates. This is one training seed; intervals describe within-run
+      slide-sampling uncertainty, not seed or hospital-population variability.
+- **Confidence-ranked selective prediction across all 22 official conditions,
+    seed 42** — completed locally on CPU; no training. Reuses the aligned
+    validation/test predictions in the combined input above; 500 whole-slide
+    bootstrap replicates, seed 42, by held-out hospital. Test results are
+    descriptive only. Output:
+    `/home/gpasion0/nobackup/archive/context-swap/runs/official-all-model-analysis-input-seed42-20261204/selective-prediction-20261204-cpu/`.
+    - **Outputs:** 924 model/split/hospital/metric rows and 882 paired
+      model-minus-baseline rows. All 500 bootstrap replicates were valid.
 - **Context-to-representation mechanism, seed 42** — inference only; frozen
   SimCLR and cross-hospital models, 512 validation centers, one donor per
   training hospital.
@@ -559,24 +655,128 @@ across training seeds or a population of hospitals.
     `ijepa-validation-predictions.npz`, `ijepa-test-predictions.npz`, and
     `results.json`. Prediction export records `sample_ids`, `hospital_ids`,
     `slide_ids`, `labels`, and `probabilities`; code checks prediction,
-    sample-ID, and slide-ID counts agree and uses ordered inference. These are
-    implementation-level guarantees, not yet an audit of this run's saved
-    arrays.
-  - **Status at audit:** running; no output directory, prediction arrays, or
-    `results.json` existed when checked. Therefore saved metrics, checkpoint
-    digest, and sample-by-sample prediction alignment remain pending and no
-    result is reported. Update this entry after job completion with its final
-    state, checkpoint fingerprint, saved metrics, and artifact-alignment check.
+    sample-ID, and slide-ID counts agree and uses ordered inference. The
+    recovered classifier and both prediction arrays were verified after job
+    completion. Their 34,904 validation and 85,054 test sample IDs, hospital
+    IDs, slide IDs, and labels match the official baseline arrays exactly.
+  - **Status:** job 16044038 completed successfully on 2026-12-04. Validation:
+    AUROC 0.9361, AUPRC 0.9464, Brier 0.1107; test: AUROC 0.8278, AUPRC
+    0.8283, Brier 0.3383. The 512-center/five-context sensitivity summaries
+    are present for both splits. The source pretraining checkpoint SHA-256 is
+    `028b1cb617da881c90859e0f007cd7585b2b523104301914abed543f8ad1bdb4`.
+    This recovery produced the fine-tuned I-JEPA condition only; projection
+    controls are tracked separately below.
+- **I-JEPA frozen projection controls, seed 42 — local attempt** — failed
+  locally on 2026-12-04 before feature extraction or output creation because
+  the visible T4 device returned `CUDA_ERROR_DEVICE_UNAVAILABLE`. No model
+  artifacts were changed. Resubmitted as Slurm job 16070096 on `cs3` (one
+  GPU, 8 CPUs, 64 GiB, 24-hour limit), reusing the completed seed-42
+  pretraining checkpoint and existing fine-tuned results. Run name:
+  `ijepa-frozen-projection-controls-official-seed42-20261204`. It adds the
+  frozen linear head, hospital-direction removal, and random-direction
+  control; uses up to 512 training features per hospital, 20 head epochs,
+  batch size 128, learning rate 3e-4; and evaluates validation/test metrics
+  and context sensitivity. No pretraining or encoder fine-tuning. Output is
+  the existing I-JEPA run directory above.
+  - **Status:** job 16070096 completed successfully. Added
+    `ijepa-frozen`, `ijepa-hospital-projected`, and `ijepa-random-projected`
+    prediction sets for both held-out splits, each with 512-center/five-
+    context sensitivity summaries. For the frozen / hospital-projected /
+    random-projected heads, validation AUROC was 0.9292 / 0.9289 / 0.9289
+    and test AUROC was 0.8245 / 0.8235 / 0.8221. These single-seed metrics
+    are descriptive; projection did not produce an evident tumor-AUROC gain.
+- **Projection-strength frontier across available SimCLR encoders, seed 42** —
+  Slurm job 16070097 submitted on `cs2` (one GPU, 8 CPUs, 64 GiB, 24-hour
+  limit); run name `projection-frontier-all-five-official-seed42-20261204-cpu`.
+  Official WILDS split; all five available SimCLR-family encoders (SimCLR,
+  same-hospital, cross-hospital, hospital-diverse, morphology-matched);
+  strengths 0/0.25/0.5/0.75/1, up to 512 training features per hospital, 512
+  validation patches, seed 42. Frozen feature extraction and linear-head
+  analysis only; no training or test evaluation. Output:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/projection-frontier-all-five-official-seed42-20261204-cpu/`.
+  - **Status:** Slurm job 16070097 completed successfully. The CSV contains 50
+    validation-only rows: five encoder variants, hospital and random
+    directions, and five projection strengths. Each row uses the same
+    512-patch validation sample; test metrics are empty and metadata confirms
+    that no test samples were evaluated. This is a deterministic validation
+    analysis without bootstrap intervals.
+- **Context-swap seam sensitivity, seed 42** — Slurm job 16070098 submitted on
+  2026-12-04 to `cs2` (one GPU, 8 CPUs, 64 GiB,
+  24-hour limit); run name
+  `context-swap-seam-sensitivity-official-seed42-20261204-cpu`. Official
+  WILDS split; paired SimCLR-frozen and cross-hospital-frozen checkpoints, 512
+  validation sources, original/hard-swap/4-pixel/8-pixel feathered views,
+  500 slide-bootstrap replicates, seed 42. Inference only; no training or
+  test evaluation. Output:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-resub-b200-20261122-5h/seam-sensitivity-official-seed42-20261204-cpu/`.
+  - **Status:** Slurm job 16070098 completed successfully. Outputs contain
+    12,288 predictions, 32 model/condition/metric rows, and 40 paired-change
+    rows for the two frozen models and four seam conditions. All 500
+    slide-bootstrap replicates were valid; test data were not evaluated.
+- **Official-split dose-response across available classifiers, seed 42** —
+  Slurm job 16070117 submitted on 2026-12-04 to `cs2` (one GPU, 8 CPUs,
+  64 GiB, 24-hour limit); run name
+  `dose-response-official-all-models-seed42-20261204`. Covers baseline,
+  SimCLR, same-hospital, cross-hospital, hospital-diverse,
+  morphology-matched, and I-JEPA classifiers on the official WILDS split
+  (training hospitals 0/3/4, validation 1, test 2). Uses 512 patches per
+  held-out split, five context doses, random and occupancy-matched donors from
+  each training hospital, one donor selection, and 500 paired slide-bootstrap
+  replicates. Inference only; no training. Checkpoints are symlinked into the
+  analysis input directory
+  `/home/gpasion0/nobackup/archive/context-swap/runs/official-all-model-dose-response-input-seed42-20261204/`.
+  Output:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-resub-b200-20261122-5h/dose-response-official-all-models-seed42-20261204/`.
+  - **Submission correction:** job 16070117 exited successfully in 15 seconds
+    but did not invoke the module's CLI, so it produced no analysis outputs.
+    The output directory was confirmed absent. Resubmitted as job 16071288
+    using the verified `context-swap-dose-response` entry point; this
+    corrected run completed successfully. It produced 434 metric rows,
+    222,208 aligned predictions, and 2,100 donor-sensitivity rows across all
+    seven models, validation/test, five doses, random and occupancy-matched
+    donors from hospitals 0/3/4, and 500 valid slide-bootstrap replicates.
+- **Official-split dose-response across all 22 completed conditions, seed
+  42** — Slurm job 16078167 completed successfully on `cs2` in 48 minutes
+  (one GPU, 8 CPUs, 64 GiB). Expands the earlier seven-classifier run to every official
+  checkpointed condition, including frozen/projected controls and all four
+  I-JEPA conditions. Uses 512 patches per held-out split, five context doses,
+  random and occupancy-matched donors from training hospitals 0/3/4, one donor
+  selection, and 500 paired slide-bootstrap replicates. Inference only; no
+  training. The 22 checkpoint symlinks are staged at
+  `/home/gpasion0/nobackup/archive/context-swap/runs/official-all-22-model-dose-response-input-seed42-20261204/`.
+  Output:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/context-swap-resub-b200-20261122-5h/dose-response-official-all-22-conditions-seed42-20261204/`.
+  - **Status:** completed successfully with 1,364 metric rows and 698,368
+    aligned prediction rows across 22 models, validation/test, five doses,
+    and random/occupancy-matched donors. All requested 500 bootstrap
+    replicates were run; metric-specific valid-replicate counts are recorded
+    in `metrics.csv`. No models were trained.
+- **I-JEPA context-to-representation mechanism, seed 42** — Slurm job 16070116
+  submitted on 2026-12-04 to `cs2` (one GPU, 8 CPUs, 64 GiB, 24-hour limit);
+  run name `mechanism-ijepa-official-seed42-20261204`. Reuses the completed
+  fine-tuned I-JEPA classifier, samples 512 official validation centers, and
+  draws one donor per training hospital. Measures probability/feature changes
+  and alignment to training-derived hospital and random directions. Inference
+  only; no training or test evaluation. Output:
+  `/home/gpasion0/nobackup/archive/context-swap/runs/mechanism-ijepa-official-seed42-20261204/`.
+  - **Status:** job 16070116 completed successfully. The outputs contain 1,536
+    paired predictions (512 validation centers x 3 training-hospital donors)
+    and three donor-hospital summary rows. No training or test evaluation.
 - **Completed Slurm jobs:** baseline 15644898; SimCLR 15673044; same-hospital
   15673045; cross-hospital 15673046; hospital-diverse 15673047;
   morphology-matched 15748683; main analyses 15748202, 15748496, 15748684,
-  15748942; alternate-fold models 15748941; H&E follow-up/analysis
+  15748942; I-JEPA controls 16070096; projection frontier 16070097;
+  seam sensitivity 16070098; I-JEPA mechanism 16070116;
+  all-model dose responses 16071288 and 16072358; official 22-condition dose
+  response 16078167;
+  alternate-fold models 15748941; H&E follow-up/analysis
   15749052/15749053; dose response 15884538; mechanism 15904544; same-hospital
   controls 15904923/15904984; direction addition 15905468.
 
 ### Interrupted, failed, or not run
 
-- A planned five-fold, three-seed generalization batch produced no results:
+- A proposed five-fold, three-seed generalization batch was canceled and
+  produced no results:
   eight jobs started but were canceled within 5–7 minutes; seven were canceled
   before starting. The started runs left fold metadata only, no checkpoints,
   predictions, or analyses.
@@ -589,16 +789,7 @@ across training seeds or a population of hospitals.
 - Canceled-before-start jobs: 15641744, 15641858, 15644672, 15644782,
   15672914, 15903969, and 15905380. GPU/CUDA smoke and preflight jobs
   (15641694, 15644788, 15644795, 15673006) were checks, not research results.
-- No completed `vit-baseline`, GroupDRO, CORAL, multi-mosaic, or multi-seed
-  study artifacts were found. These remain unrun/proposed, not negative
-  results.
-- **Context-swap seam sensitivity (implemented, not run)** — inference-only
-  analysis comparing original, hard-swapped, and 4-/8-pixel feathered
-  validation views for paired SimCLR-frozen and cross-hospital-frozen
-  checkpoints. It reuses each source/donor pair across all conditions, keeps
-  the labeled center exact, samples donors from training hospitals only, and
-  uses paired slide-cluster bootstrap intervals. No job was submitted and no
-  output artifacts or results exist yet; this is not a completed experiment.
+- No other model-family training runs are scheduled in the current study.
 
 ## Results
 

@@ -21,8 +21,7 @@ diagnostic tool**.
 - [Prepare data on the CPU node](#prepare-data-on-the-cpu-node)
 - [Run locally](#run)
 - [Slurm training](#slurm-training)
-- [Cross-hospital generalization folds](#cross-hospital-generalization-folds)
-- [Fold-aware validation comparison](#fold-aware-validation-comparison)
+- [Alternate-fold validation comparison](#alternate-fold-validation-comparison)
 - [Hospital-direction projection-strength frontier](#hospital-direction-projection-strength-frontier)
 - [Context-swap seam sensitivity](#context-swap-seam-sensitivity)
 - [Hospital-conditioned context dose-response](#hospital-conditioned-context-dose-response)
@@ -174,6 +173,9 @@ unique run directory; it does not modify standard-run outputs.
 - [`src/context_swap/seam_sensitivity.py`](./src/context_swap/seam_sensitivity.py)
   compares hard and feathered context swaps on paired validation inputs without
   retraining.
+- [`src/context_swap/intervention_audit.py`](./src/context_swap/intervention_audit.py)
+  compares cue masks and hard/feathered swaps on the same validation
+  source-donor pairs.
 - [`src/context_swap/hed_augmentation.py`](./src/context_swap/hed_augmentation.py)
   adds a training-only H&E concentration-jitter arm to a completed pilot.
 - [`models.py`](./src/context_swap/models.py),
@@ -280,6 +282,27 @@ validation/test predictions and metrics; it does not resume a partially trained
 classifier or run the additional frozen projection controls. Use a fresh output
 directory so existing artifacts are not overwritten.
 
+To add the frozen-head, hospital-direction, and random-direction controls to
+that completed I-JEPA run without repeating pretraining or fine-tuning, point
+the recovery option at the existing output directory and the original
+pretraining checkpoint:
+
+```bash
+context-swap \
+  --data-dir /home/gpasion0/nobackup/archive/context-swap/data \
+  --output-dir /home/gpasion0/nobackup/archive/context-swap/runs/ijepa-resumed/ijepa \
+  --variants ijepa \
+  --seed 42 \
+  --device cuda \
+  --no-download \
+  --resume-ijepa-controls-checkpoint /path/to/ijepa.pt
+```
+
+This adds `ijepa-frozen`, `ijepa-hospital-projected`, and
+`ijepa-random-projected` results to the existing `results.json`. It requires
+the completed fine-tuned I-JEPA results, and refuses to overwrite existing
+control artifacts.
+
 Or select experiments and adjust compute settings:
 
 ```bash
@@ -344,30 +367,19 @@ uses the saved encoder checkpoint for the hospital- and random-projection
 classifiers. It does not resume a partially trained classifier at its exact
 optimizer step.
 
-## Cross-hospital generalization folds
+## Alternate-fold validation comparison
 
-After preparing the dataset and selecting a new run name, submit one fold/seed
-pilot with distinct validation and test hospitals. For example, validation
-hospital `4` and test hospital `2` means training on hospitals `0`, `1`, and
-`3`. The pilot runs baseline and cross-hospital methods, their new
-fine-tuning and spatial controls, and a stain-style SimCLR control; its
-analysis job is submitted only if training succeeds:
+The study includes one completed exploratory alternate-fold run
+(`context-swap-generalization-pilot-fold4-test2-seed43`) alongside the
+official seed-42 run. It is not a repeated-seed study: the training and
+validation hospitals differ, and the alternate fold lacks two conditions
+needed to estimate the primary interaction. No additional fold or repeated-
+seed training is planned for this study. Completed results and limitations
+are recorded in [`docs/EXPERIMENTS.md`](./docs/EXPERIMENTS.md).
 
-```bash
-bash scripts/submit_generalization_fold.sh context-swap-generalization-pilot 4 2 43
-```
-
-The submission wrapper refuses to reuse an existing run directory. To run a
-different fold or seed, use a different run name; review the pilot results
-before scaling to more folds or seeds. The Slurm script runs
-`python -m context_swap.generalization` directly and records fold membership
-in `fold_metadata.json`. Fold analyses must not be combined as repeated-seed
-runs unless they share the same held-out hospitals and configuration.
-
-### Fold-aware validation comparison
-
-The fold-aware comparison reports common experiment conditions separately
-for runs with distinct validation hospitals. It computes AUROC, AUPRC, and
+The fold-aware comparison utility reports common experiment conditions
+separately for already-completed runs with distinct validation hospitals. It
+computes AUROC, AUPRC, and
 Brier score from validation prediction artifacts only, plus paired
 slide-bootstrap intervals for each within-fold difference from the baseline.
 It reports whether those baseline-relative directions agree across folds, but
@@ -400,15 +412,8 @@ positive values mean projection has a more favorable AUROC effect after
 cross-hospital context swapping than after ordinary SimCLR. The fold estimates
 are never pooled.
 
-To compare H&E-specific stain-concentration jitter with the pilot's existing
-per-channel optical-density jitter, submit the follow-up with the pilot's
-analysis job ID. It waits for the pilot analysis, reuses its cross-hospital
-checkpoint, augments training images only, and writes a new
-`analysis-hed-augmentation/` report without replacing the initial report:
-
-```bash
-bash scripts/submit_hed_augmentation.sh <run-name> <pilot-analysis-job-id> [seed]
-```
+The H&E concentration-jitter follow-up on the alternate fold is complete; see
+the experiment record for its results.
 
 ### Primary-interaction slide influence
 
@@ -472,30 +477,18 @@ python -m context_swap.analyze \
   --variants baseline simclr same-hospital cross-hospital hospital-diverse
 ```
 
-Submit distinct run names for each seed. The analyzer accepts one completed run
-for an exploratory report; use multiple unique seeds to show run-to-run
-variation and estimate paired intervals that include seed resampling. After the
-runs finish, analyze aligned predictions:
-
-```bash
-context-swap-summarize \
-  --run-dirs /path/to/run-seed42 /path/to/run-seed43 \
-  --output-dir /path/to/repeated-run-summary \
-  --bootstrap-replicates 500
-```
-
-The analysis report checks completion, unique seeds, matching configurations,
-and sample/label/hospital/slide alignment. It writes a local
+The analyzer checks completion and sample/label/hospital/slide alignment for
+the selected completed run. It writes a local
 `analysis-report.html`, crisp SVG charts for validation/test performance,
 paired method effects, per-hospital performance, context sensitivity, Brier
 scores, reliability diagrams, and the morphology-donor audit, plus CSVs with
-per-seed and mean/std results. Paired contrasts are each method against the
-supervised baseline, plus hospital/random projection against its matching
-frozen-encoder head. Bootstrap intervals resample seeds and whole slides within
-each hospital; all patches on a selected slide are retained together, and
-paired methods use the same sampled slide clusters. Replicates with undefined
-AUROC/AUPRC are excluded, with valid replicate counts reported. With one seed,
-intervals reflect slide resampling only; they do not represent seed
+per-condition results. Paired contrasts are each method against the supervised
+baseline, plus hospital/random projection against its matching frozen-encoder
+head. Bootstrap intervals resample whole slides within each hospital; all
+patches on a selected slide are retained together, and paired methods use the
+same sampled slide clusters. Replicates with undefined AUROC/AUPRC are
+excluded, with valid replicate counts reported. These intervals describe
+within-run slide-sampling uncertainty only; they do not represent training-seed
 variability.
 The primary comparison is the validation AUROC interaction between
 cross-hospital context swapping and hospital-direction projection, using
@@ -623,6 +616,84 @@ source patches and donors; they do not capture training-seed or
 hospital-population uncertainty. A change under feathering flags seam
 sensitivity but does not prove that the hard swap is the only artifact.
 
+## Official-split center/context cue reliance
+
+This inference-only diagnostic applies center-only and context-only masks to
+the same official validation patches and evaluates the existing
+`simclr-frozen`, `simclr-hospital-projected`, `cross-hospital-frozen`, and
+`cross-hospital-hospital-projected` checkpoints. It uses no training data for
+fitting, does not retrain models, and does not evaluate the test split. The
+default is a deterministic sample of 512 validation patches.
+
+Run it on a completed official-split run containing all four checkpoints:
+
+```bash
+context-swap-cue-reliance \
+  --data-dir /path/to/camelyon17-data \
+  --run-dir /path/to/completed-run \
+  --output-dir /path/to/new-cue-reliance \
+  --sample-count 512 \
+  --bootstrap-replicates 500 \
+  --device cpu \
+  --seed 42
+```
+
+The center-only view preserves the 32 x 32 center and fills the ring with its
+visible center's per-channel mean. The context-only view preserves the ring
+and fills the center with the visible ring's per-channel mean. These artificial
+masked views are cue-reliance perturbations, not standalone natural-image
+performance estimates. Outputs include aligned `predictions.csv`,
+slide-bootstrap `cue_metrics.csv` and `cue_paired_changes.csv`,
+class- and slide-stratified error transitions, `cue_reliance.svg`, and
+`run_metadata.json`. Intervals quantify within-validation-slide sampling
+uncertainty for the selected checkpoints and patches; they do not capture
+training-seed or hospital-population uncertainty. Paired changes are
+comparison minus original: positive AUROC/AUPRC and negative Brier changes
+favor the masked condition, while probability-change results describe
+sensitivity rather than benefit. Use `--sample-count 0` for the full
+validation split. The command refuses to overwrite an existing output
+directory.
+
+On the cluster, submit the one-GPU inference job with a distinct output run
+name:
+
+```bash
+sbatch scripts/cue_reliance.slurm \
+  context-swap-resub-b200-20261122-5h \
+  cue-reliance-official-seed42-20261206-512 \
+  512
+```
+
+## Matched cue-mask and context-swap intervention audit
+
+This inference-only audit evaluates the same official validation patches and
+training-hospital donors under original, center-only, context-only, hard-swap,
+and 4-/8-pixel feathered-swap views. It uses the four frozen SimCLR and
+cross-hospital checkpoints, does not train models, and never reads the test
+split. The identical source/donor pairs are shared across models and
+conditions; metrics are reported separately for donors from hospitals 0, 3,
+and 4.
+
+```bash
+context-swap-intervention-audit \
+  --data-dir /path/to/camelyon17-data \
+  --run-dir /path/to/completed-official-run \
+  --output-dir /path/to/new-intervention-audit \
+  --sample-count 512 \
+  --bootstrap-replicates 500 \
+  --device cpu \
+  --seed 42
+```
+
+Outputs are `predictions.csv`, `audit_metrics.csv`, `paired_changes.csv`,
+`intervention_audit.svg`, and `run_metadata.json`. Paired changes compare each
+condition with the original image, using shared validation-slide bootstrap
+resamples. Mean-filled cue views are artificial perturbations; feathering
+contrasts diagnose sensitivity to the context-swap boundary. Neither is a
+causal test, and intervals describe slide sampling within the selected run,
+not variation across training seeds or hospitals. The command refuses to
+overwrite an existing output directory.
+
 ## Hospital-conditioned context dose-response
 
 Evaluate completed classifier checkpoints without retraining. The analysis
@@ -726,6 +797,7 @@ context-swap-calibration \
 By default this uses all model conditions in the file and 500 paired
 whole-slide bootstrap replicates. It writes calibration metrics,
 fixed-bin reliability summaries, and `dose-response-calibration.svg`.
+
 To compare ordinary SimCLR and cross-hospital context sensitivity on the same
 source patches, donor selections, and replacement doses, analyze the saved
 dose-response predictions without loading images or running inference:
@@ -923,7 +995,7 @@ Validation and test examples are never accessed.
 
 ```bash
 context-swap-representation-probes \
-  --data-dir /home/gpasion0/nobackup/archive/context-swap/data \
+  --data-dir data \
   --output-dir /path/to/new-representation-probes \
   --checkpoint simclr=/path/to/simclr-classifier.pt \
   --checkpoint cross-hospital=/path/to/cross-hospital-classifier.pt \
