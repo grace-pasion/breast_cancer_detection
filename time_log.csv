@@ -9,3 +9,6 @@ Date,Hours,Activity
 12/6,7,"Designed the cross-hospital analysis layout; implemented and ran slide-held-out representation probes and validation-to-test calibration transfer; documented results and limitations."
 12/7,2,"Added paired dose-response comparisons with slide-cluster uncertainty; implemented context-instability risk analysis and a donor-specific instability audit."
 12/8,5,"Designed the hospital-balanced classifier follow-up experiment and Slurm workflow; extended saved-prediction, intervention, dose-response, and operating-point analyses; added closeout tracking and a tested analysis-completeness checker."
+12/9,1,"Recorded balanced-model analysis closeout."
+12/10,5,"Organized analysis, compiled analysis into docs, and wrote the paper and literature review."
+12/11,2,"Selected figures, reviewed results, and implemented graph code."
