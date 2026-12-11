@@ -21,6 +21,9 @@ dev = [
     "pytest>=8.0",
     "ruff>=0.5",
 ]
+plots = [
+    "matplotlib>=3.8",
+]
 
 [project.scripts]
 context-swap = "context_swap.cli:main"

@@ -29,6 +29,10 @@ Contributor requirements are in [`AGENTS.md`](../AGENTS.md).
 ## Writing and references
 
 - [Paper outline](./PAPER_OUTLINE.md) is the manuscript scaffold.
+- [Manuscript Results section](./RESULTS_SECTION.tex) is a LaTeX section
+  covering the completed official-split, follow-up, and exploratory analyses.
+- [Results story](./RESULTS_STORY.md) is the plain-language synthesis and
+  cross-check against the experiment record.
 - [References](./references.bib) is the bibliography source.
 
 ## Reproducibility conventions
@@ -41,3 +45,15 @@ Contributor requirements are in [`AGENTS.md`](../AGENTS.md).
 - Treat run-level configuration and split provenance as part of the result;
   single-seed or single-hospital findings do not establish population-level
   variability.
+- Rebuild the paper figures from the retained experiment CSVs:
+
+  ```sh
+  uv sync --extra plots --locked
+  uv run --extra plots python scripts/plot_results.py \
+    --archive-root /path/to/context-swap/runs
+  ```
+
+  The default output is `docs/figures/results/`; each figure is exported as
+  PNG, PDF, and SVG. Compile from the repository root and include the section
+  with `\input{docs/RESULTS_SECTION.tex}`. Result bundles remain outside the
+  repository and must be retained separately.

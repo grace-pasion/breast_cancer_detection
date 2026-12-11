@@ -1,0 +1,423 @@
+\section{Results}
+\label{sec:results}
+
+\subsection{Official-split model performance}
+\label{sec:results-main-performance}
+
+The official split contained 302,436 training patches from hospitals 0, 3,
+and 4, 34,904 validation patches from hospital 1, and 85,054 test patches
+from hospital 2. Validation and test each covered 10 slides. Results below
+are from training seed 42; point estimates are not averages across seeds.
+Table~\ref{tab:official-model-results} reports all 22 conditions in the
+primary comparison. AUROC and AUPRC are higher-is-better; Brier score is
+lower-is-better.
+
+\begin{table*}[t]
+\centering
+\caption{Full-split performance for the 22 official-split conditions (seed
+42). Each cell is AUROC / AUPRC / Brier score.}
+\label{tab:official-model-results}
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lrrrrrr}
+\hline
+Condition & Val. AUROC & Val. AUPRC & Val. Brier &
+Test AUROC & Test AUPRC & Test Brier \\
+\hline
+Supervised baseline & 0.9522 & 0.9507 & 0.0958 & 0.7926 & 0.8172 & 0.2784 \\
+SimCLR & 0.9069 & 0.8989 & 0.1414 & \textbf{0.8537} & \textbf{0.8756} & 0.2471 \\
+Same-hospital context & 0.9397 & 0.9280 & 0.0989 & 0.7437 & 0.7380 & 0.3716 \\
+Cross-hospital context & 0.9519 & 0.9497 & 0.0924 & 0.6485 & 0.6559 & 0.3984 \\
+Hospital-diverse context & \textbf{0.9664} & \textbf{0.9652} & \textbf{0.0738} & 0.5581 & 0.6103 & 0.4069 \\
+Morphology-matched context & 0.9245 & 0.9230 & 0.1217 & 0.7892 & 0.7681 & 0.3872 \\
+SimCLR, frozen head & 0.8802 & 0.8798 & 0.1756 & 0.8326 & 0.8346 & 0.2269 \\
+SimCLR, hospital direction removed & 0.8807 & 0.8815 & 0.1759 & 0.8332 & 0.8371 & 0.2249 \\
+SimCLR, random direction removed & 0.8801 & 0.8798 & 0.1756 & 0.8314 & 0.8336 & 0.2273 \\
+Cross-hospital, frozen head & 0.7821 & 0.7650 & 0.2079 & 0.7045 & 0.6801 & 0.2393 \\
+Cross-hospital, hospital direction removed & 0.7819 & 0.7651 & 0.2071 & 0.7026 & 0.6781 & 0.2413 \\
+Cross-hospital, random direction removed & 0.7821 & 0.7650 & 0.2078 & 0.7044 & 0.6799 & 0.2393 \\
+Hospital-diverse, frozen head & 0.7850 & 0.7685 & 0.2125 & 0.6958 & 0.6566 & 0.2481 \\
+Hospital-diverse, hospital direction removed & 0.7842 & 0.7679 & 0.2103 & 0.6961 & 0.6554 & 0.2503 \\
+Hospital-diverse, random direction removed & 0.7849 & 0.7684 & 0.2125 & 0.6960 & 0.6565 & 0.2480 \\
+Morphology-matched, frozen head & 0.8029 & 0.8066 & 0.1978 & 0.7074 & 0.6704 & 0.2393 \\
+Morphology-matched, hospital direction removed & 0.8028 & 0.8066 & 0.1975 & 0.7071 & 0.6696 & 0.2400 \\
+Morphology-matched, random direction removed & 0.8029 & 0.8066 & 0.1978 & 0.7074 & 0.6704 & 0.2393 \\
+I-JEPA & 0.9361 & 0.9464 & 0.1107 & 0.8278 & 0.8283 & 0.3383 \\
+I-JEPA, frozen head & 0.9292 & 0.9355 & 0.1263 & 0.8245 & 0.7495 & 0.1784 \\
+I-JEPA, hospital direction removed & 0.9289 & 0.9353 & 0.1280 & 0.8235 & 0.7475 & 0.1793 \\
+I-JEPA, random direction removed & 0.9289 & 0.9352 & 0.1261 & 0.8221 & 0.7454 & 0.1798 \\
+\hline
+\end{tabular}
+}
+\end{table*}
+
+The validation ranking did not predict the test ranking. Hospital-diverse
+context swapping produced the highest validation AUROC (0.9664), but its test
+AUROC was 0.5581. Conversely, ordinary SimCLR had the highest test AUROC
+among the 22 conditions (0.8537), exceeding the supervised baseline
+(0.7926) by 0.0611 in this single run. This is a descriptive comparison for
+hospital 2, not evidence of an across-hospital average benefit. The full
+condition-level comparison is visualized in
+Figure~\ref{fig:model-performance}.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.88\textwidth]{docs/figures/results/model_performance_auroc}
+\caption{Validation and test AUROC for all 22 official-split conditions and
+the two separate official-split follow-ups. Connected points indicate the
+same condition evaluated on validation hospital 1 and test hospital 2.
+Follow-up conditions are shown separately in the underlying figure order.
+All estimates are single-run point estimates; there are no across-seed
+intervals.}
+\label{fig:model-performance}
+\end{figure*}
+
+\subsection{Separate capacity, balancing, and alternate-fold experiments}
+\label{sec:results-followups}
+
+The random-initialized ViT-Base/16 capacity control achieved validation/test
+AUROC of 0.8760/0.7449, AUPRC of 0.8872/0.7023, and Brier score of
+0.1553/0.2476. Its validation AUROC was 0.0762 below the supervised ResNet
+baseline (95\% paired slide-bootstrap interval for the difference:
+[$-0.2630$, $-0.0079$]). I-JEPA validation AUROC exceeded ViT by 0.0601,
+but the paired interval included zero ([$-0.0229$, $+0.2570$]).
+
+The hospital-balanced classifier was fine-tuned from the cross-hospital
+SimCLR checkpoint, without repeating self-supervised pretraining. It reached
+validation AUROC/AUPRC/Brier of 0.9078/0.8967/0.1650, but test values were
+0.4236/0.4425/0.4949. Its test AUROC was below both the baseline (0.7926)
+and the original cross-hospital model (0.6485); equal expected sampling
+weight across training hospitals therefore did not improve performance on
+the held-out hospital in this run.
+
+\begin{table*}[t]
+\centering
+\caption{Additional experiments on the official split and exploratory
+alternate fold. Entries are AUROC / AUPRC / Brier score.}
+\label{tab:followup-results}
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llcc}
+\hline
+Experiment & Condition & Validation & Test \\
+\hline
+Official, seed 42 & Random-initialized ViT-Base/16 & 0.8760 / 0.8872 / 0.1553 & 0.7449 / 0.7023 / 0.2476 \\
+Official, seed 42 & Cross-hospital-balanced & 0.9078 / 0.8967 / 0.1650 & 0.4236 / 0.4425 / 0.4949 \\
+\hline
+Alternate, seed 43 & Baseline & 0.9133 / 0.9128 / 0.1918 & 0.5675 / 0.4847 / 0.5183 \\
+Alternate, seed 43 & Cross-hospital & 0.2063 / 0.3492 / 0.5008 & 0.6055 / 0.5244 / 0.5006 \\
+Alternate, seed 43 & Cross-hospital, frozen head & 0.7166 / 0.6319 / 0.2120 & 0.6896 / 0.6505 / 0.2338 \\
+Alternate, seed 43 & Cross-hospital, hospital direction removed & 0.6990 / 0.6204 / 0.2216 & 0.7069 / 0.6650 / 0.2254 \\
+Alternate, seed 43 & Cross-hospital, random direction removed & 0.7166 / 0.6320 / 0.2120 & 0.6897 / 0.6506 / 0.2337 \\
+Alternate, seed 43 & Cross-hospital, layer 4 only & 0.8827 / 0.8581 / 0.2122 & 0.7934 / 0.7547 / 0.2027 \\
+Alternate, seed 43 & Cross-hospital, center only & 0.6309 / 0.5351 / 0.3861 & 0.6966 / 0.6354 / 0.3090 \\
+Alternate, seed 43 & Cross-hospital, context only & 0.5686 / 0.5016 / 0.5005 & 0.5031 / 0.4485 / 0.5000 \\
+Alternate, seed 43 & Cross-hospital, classifier-time stain jitter & 0.9878 / 0.9893 / 0.0622 & 0.9892 / 0.9910 / 0.0403 \\
+Alternate, seed 43 & Stain-jittered SimCLR pretraining & 0.8078 / 0.8315 / 0.4000 & 0.9172 / 0.9324 / 0.2321 \\
+Alternate, seed 43 & H\&E concentration-jitter classifier & 0.8339 / 0.8031 / 0.4745 & 0.8791 / 0.8993 / 0.4670 \\
+\hline
+\end{tabular}
+}
+\end{table*}
+
+The alternate fold used training hospitals 0, 1, and 3, validation hospital
+4, and test hospital 2. It is an exploratory split and is not pooled with
+the official experiment. The classifier-time stain-jitter condition had
+unusually high AUROC on both held-out hospitals (0.9878 validation and
+0.9892 test), but it was run once on this alternate fold and has not been
+independently reproduced. It is therefore a follow-up hypothesis rather than
+an established best model. On the alternate fold, the primary projection
+interaction could not be estimated because the two SimCLR frozen/projected
+conditions were unavailable.
+
+\subsection{Hospital-direction projection and addition}
+\label{sec:results-projection}
+
+The primary estimand was the validation AUROC interaction
+\[
+(\text{cross-hospital}_{\mathrm{projected}} -
+ \text{cross-hospital}_{\mathrm{frozen}})
+-
+(\text{SimCLR}_{\mathrm{projected}} -
+ \text{SimCLR}_{\mathrm{frozen}}).
+\]
+It was $-0.00061$ (95\% paired slide-cluster bootstrap interval
+[$-0.00122$, $+0.00054$], 500/500 valid replicates). The interval includes
+zero, so the primary result is inconclusive; it does not support a reliable
+interaction benefit. The individual validation AUROCs were 0.8802 versus
+0.8807 for SimCLR frozen versus hospital-projected features, and 0.7821
+versus 0.7819 for the corresponding cross-hospital features. Test AUROCs
+were 0.8326 versus 0.8332 and 0.7045 versus 0.7026, respectively. Random
+direction controls were similarly close to their unprojected conditions.
+Figure~\ref{fig:primary-interaction} shows the paired uncertainty for the
+primary estimand.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{docs/figures/results/primary_projection_interaction}
+\caption{Primary validation AUROC interaction for hospital-direction
+projection by pretraining condition. The interval is based on 500 paired
+whole-slide bootstrap replicates from validation hospital 1. It describes
+within-run slide sampling, not variation across training seeds or hospitals.}
+\label{fig:primary-interaction}
+\end{figure}
+
+The AUROC values for frozen and projected heads remained close on both
+held-out hospitals (Figure~\ref{fig:projection-auroc}), including under the
+random-direction control.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.82\textwidth]{docs/figures/results/hospital_direction_auroc}
+\caption{Validation and test AUROC for frozen-head SimCLR and
+cross-hospital conditions before and after removing the estimated
+hospital-associated feature direction. The two hospitals are shown
+separately; the plot does not imply an average effect across hospitals.}
+\label{fig:projection-auroc}
+\end{figure*}
+
+Across the five-strength frontier for five encoders, full hospital-direction
+removal reduced training-only hospital-probe accuracy by 0.046 for
+morphology-matched features, 0.118 for same-hospital, 0.114 for SimCLR,
+0.229 for hospital-diverse, and 0.239 for cross-hospital features. In
+contrast, random-direction controls changed probe accuracy by at most 0.007.
+On the same deterministic 512-patch validation sample, the corresponding
+AUROC changes from zero to full projection ranged from $-0.0004$ to
+$+0.0015$: 0.8223 to 0.8239 for SimCLR and 0.7482 to 0.7494 for
+cross-hospital features. These frontier estimates have no bootstrap
+intervals and do not establish an accuracy benefit. The probe reductions
+also do not establish removal of all hospital information.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.94\textwidth]{docs/figures/results/projection_frontier}
+\caption{Training-only hospital-probe accuracy and validation AUROC across
+five projection strengths for five encoders. Solid lines show hospital
+direction projection; dashed lines show random-direction controls. The
+frontier uses 512 validation patches and has no bootstrap intervals.}
+\label{fig:projection-frontier}
+\end{figure*}
+
+Adding the estimated hospital component back to the representations changed
+test AUROC from 0.8326 to 0.8334 for SimCLR and from 0.7045 to 0.7078 for
+cross-hospital features. The available results do not show a reliable
+performance benefit from either adding or removing the component. The
+separate context-by-projection analysis likewise found no clear reduction in
+context sensitivity: at full projection, the hard-swap AUROC context effect
+changed by $+0.0012$ for SimCLR (95\% interval [$-0.0056$, $+0.0079$]) and
+the cross-hospital sensitivity interaction was approximately zero
+(95\% interval [$-0.0002$, $+0.0001$]). A secondary Brier interaction was
+$-0.0018$ ([$-0.0039$, $-0.0004$]); it does not change the interpretation
+of the prespecified AUROC interaction.
+
+\subsection{Context interventions and model sensitivity}
+\label{sec:results-context}
+
+The official-split dose-response analysis evaluated 512 patches per held-out
+hospital across five replacement levels and random or occupancy-matched
+training-hospital donors. AUROC, AUPRC, Brier score, probability change, and
+feature distance varied by model, dose, donor hospital, and held-out split;
+full replacement did not produce a uniform change in discrimination.
+Figure~\ref{fig:dose-response} reports the AUROC and mean absolute
+probability-change curves for baseline, SimCLR, cross-hospital, and
+cross-hospital-balanced classifiers. Shaded regions show the range across
+donor hospitals, not confidence intervals.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{docs/figures/results/context_dose_response}
+\caption{Performance and prediction sensitivity across context-replacement
+doses on validation and test samples. Lines average donor-hospital means;
+shading is the range across training donor hospitals. These sampled
+intervention summaries are not full-split metrics or confidence intervals.}
+\label{fig:dose-response}
+\end{figure*}
+
+In the paired validation dose-response comparison, cross-hospital frozen
+features showed 0.0705 lower mean absolute probability change than frozen
+SimCLR at full random replacement (95\% paired slide-bootstrap interval
+[$-0.1067$, $-0.0106$]); the direction differed at intermediate test doses,
+and the full-replacement test difference included zero. In a separate
+512-center mechanism analysis, full training-hospital context replacement
+changed frozen SimCLR predictions by a mean absolute probability amount of
+0.4168 and feature cosine distance of 0.9098, compared with 0.0061 and
+0.0031 for the frozen cross-hospital model. The observed stability of the
+cross-hospital representation did not correspond to better held-out test
+discrimination.
+
+The same-hospital donor control gave mean absolute probability changes of
+0.3746 (same-hospital) and 0.4168 (cross-hospital donors) for frozen SimCLR,
+and 0.0049 and 0.0061, respectively, for frozen cross-hospital features.
+The pretraining-by-donor-origin interaction was $-0.0411$ (95\% interval
+[$-0.1350$, $+0.0145$]), which includes zero. Thus, the measured effect was
+not clearly specific to cross-hospital donor origin. The donor-matching
+audit found mean 4-by-4 occupancy-descriptor distance of 0.2317 for matched
+donors versus 0.5301 for random donors; matched distance was smaller in
+97.07\% of 1,536 pairs. This verifies coarse occupancy matching, not
+semantic histomorphology matching.
+
+At full random-donor replacement on validation, the class-conditional signed
+probability shifts were positive for label 0 and negative for label 1:
+$+0.3630$ / $+0.3884$ for label 0 and $-0.1564$ / $-0.1486$ for label 1
+(SimCLR / cross-hospital). The paired between-model intervals included zero
+for both labels. Dose-path analysis found lower mean total variation for
+cross-hospital than SimCLR (0.5271 versus 0.6280; paired difference
+$-0.1009$, 95\% interval [$-0.1470$, $-0.0101$]), but the fraction of
+non-monotone paths was higher (0.6743 versus 0.6228; difference $+0.0522$,
+[$+0.0198$, $+0.0703$]). Path efficiency did not differ reliably. Lower
+cumulative response therefore did not imply monotone or more accurate
+predictions.
+
+At full random replacement, cross-hospital minus SimCLR error-transition
+rates were $-0.0371$ for correct-to-incorrect, $-0.0469$ for
+incorrect-to-correct, and $+0.0840$ for unchanged predictions. The
+counterfactual error-rate interval included zero. Confidence ranked errors
+better than context instability on validation for both models; test
+differences were uncertain. In the donor-specific instability audit, all
+validation instability-minus-confidence AURC differences were positive,
+ranging from $+0.0570$ to $+0.0772$ for SimCLR and $+0.0331$ to $+0.0456$
+for cross-hospital. Only one of 40 validation confidence-band AUROC
+intervals excluded 0.5; it was based on 23 patches and 9 errors and is
+exploratory.
+
+The cue-ablation analysis on 512 validation patches found AUROC of
+0.900/0.702/0.858 for frozen SimCLR under original/center-only/context-only
+inputs, and 0.821/0.819/0.283 for frozen cross-hospital features. This
+pattern is consistent with different sensitivity to the center and outer
+context, but the artificial ablations do not identify a causal biological
+cue. For the balanced classifier, corresponding validation AUROCs were
+0.9148 original, 0.3566 center-only, and 0.8820 context-only.
+
+In the seam analysis of the balanced classifier, validation AUROC was
+0.9148 for the original image, 0.5123 after a hard context swap, 0.5313
+with a 4-pixel feather, and 0.5380 with an 8-pixel feather. Feathering
+provided only a modest change relative to the hard boundary; the strong
+degradation and visible seam remain limitations of this artificial
+intervention. The six-example visual audit was not a representative or
+expert-adjudicated pathology review.
+
+The seed-43 context-dose pilot is separate from the official-split results.
+On 512 sampled patches per held-out split, the original-to-full-replacement
+AUROCs for random / occupancy-matched donors were 0.920 to 0.577 / 0.458
+for baseline validation, 0.617 to 0.519 / 0.544 for baseline test, 0.173
+to 0.534 / 0.382 for cross-hospital validation, and 0.636 to 0.498 /
+0.621 for cross-hospital test. These are arithmetic means across donor
+hospitals rather than pooled-patch estimates. In the alternate-fold
+donor-selection rerun, cross-hospital validation AUROC with full random
+hospital-0 context averaged 0.5437 across three donor selections (sample SD
+0.0248; range 0.5215--0.5705).
+
+\subsection{Representation probes and slide-level checks}
+\label{sec:results-probes}
+
+Layer-wise probes were trained and evaluated using held-out slides from the
+training hospitals only (1,149 patches from 24 slides for probe fitting and
+387 patches from six slides for probe evaluation); all 116 logistic probes
+converged. At the final ResNet layer, hospital macro-AUROC / tumor AUROC was
+0.898 / 1.000 for SimCLR, 0.804 / 1.000 for cross-hospital context swapping,
+and 0.788 / 0.998 for hospital-diverse context swapping. Stem and layer-1
+hospital AUROC remained between 0.947 and 0.987. For hospital-projected
+SimCLR and cross-hospital features, final-layer hospital macro-AUROC was
+0.901 and 0.802, while tumor-probe AUROC was lower at 0.858 and 0.756,
+respectively. This training-only probe split did not show a reduction in
+hospital predictability from projection; the reduction in tumor-probe
+performance is not evidence that hospital information was successfully
+removed. In the balanced model, final-layer training-only tumor and hospital
+probe AUROCs were 0.9986 and 0.7498.
+
+On the official validation sample, calibration-in-the-large and slope
+changed substantially for frozen SimCLR under full context replacement:
+mean 10-bin absolute calibration error increased from 0.146 at zero
+replacement to 0.322 at full replacement, while cross-hospital values
+remained near 0.126 and 0.125. At full replacement, mean calibration slope
+was 0.12 for SimCLR and 0.79 for cross-hospital (ideal slope 1). These
+calibration summaries are exploratory and do not have confidence intervals.
+
+The slide-influence check left the primary interaction negative in all ten
+leave-one-validation-slide-out analyses, ranging from $-0.000821$ to
+$-0.000048$. This is an influence diagnostic, not a confidence interval or
+evidence across hospitals. Donor-patch variability exceeded donor-hospital
+variability in the alternate-fold decomposition at full random replacement;
+the cross-hospital-minus-baseline donor-patch variance difference was
+$-0.0792$ (95\% interval [$-0.1151$, $-0.0632$]), while the
+donor-hospital contrast included zero. This alternate-fold result remains
+descriptive.
+
+\subsection{Calibration, operating-point, and selective-prediction transfer}
+\label{sec:results-transfer}
+
+For 18 original official-split conditions, positive temperatures fitted on
+validation hospital 1 were frozen before test hospital 2 evaluation.
+Calibration improved the point estimates for test Brier score, negative
+log-likelihood, and 10-bin expected calibration error in all 18 conditions;
+paired test-slide bootstrap intervals excluded zero for 12, 9, and 6
+conditions, respectively. AUROC and AUPRC were unchanged, as expected for
+temperature scaling. For example, test Brier score changed from 0.247 to
+0.209 for SimCLR and from 0.398 to 0.355 for cross-hospital. For the
+balanced classifier, Brier changed from 0.4949 to 0.4499 and NLL from 6.748
+to 1.831; the Brier and ECE difference intervals included zero, whereas the
+NLL interval excluded zero. Calibration of confidence did not repair its
+poor ranking. These intervals are conditional on the fitted validation
+temperature and describe this hospital pair only.
+
+At a threshold selected on validation to target 95\% sensitivity, test
+sensitivity / specificity / precision were 0.5578 / 0.8666 / 0.8070 for
+baseline, 0.6139 / 0.9180 / 0.8821 for SimCLR, and 0.2297 / 0.9173 /
+0.7352 for cross-hospital. For the balanced model, test sensitivity /
+specificity / precision were 0.1516 / 0.7337 / 0.3627. The
+cross-hospital-minus-baseline test-sensitivity difference was $-0.3281$
+(95\% slide-bootstrap interval [$-0.4133$, $-0.1237$]); the
+specificity difference was $+0.0506$ ([$+0.0231$, $+0.1484$]). Thresholds
+were refit in validation bootstrap resamples and frozen before test
+evaluation. These patch-level operating points are not clinical
+thresholds. Figure~\ref{fig:operating-point} shows test sensitivity and
+its slide-bootstrap interval.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{docs/figures/results/operating_point_transfer_sensitivity}
+\caption{Test sensitivity after selecting a separate threshold for each
+condition to target 95\% sensitivity on validation hospital 1. Error bars
+are paired slide-bootstrap intervals. This is a patch-level research
+diagnostic, not a clinical operating point.}
+\label{fig:operating-point}
+\end{figure}
+
+On test hospital 2, selective-prediction AURC was 0.1670 for SimCLR and
+0.2098 for baseline (paired difference $-0.0427$, 95\% interval
+[$-0.0575$, $-0.0136$]); cross-hospital AURC was 0.3612 (difference versus
+baseline $+0.1514$, [$+0.0398$, $+0.2542$]). For the balanced classifier,
+AURC changed from 0.0885 on validation to 0.5101 on test. At 5\% test
+coverage, its selective error was 0.3174 with a wide interval
+[0.0027, 0.7359]. Selective risk ranking therefore did not provide
+consistent evidence of reliable test-time error identification.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{docs/figures/results/calibration_transfer_brier}
+\caption{Paired change in test Brier score after applying a temperature
+fitted on validation. Negative values favor calibrated probabilities. Error
+bars are 95\% paired test-slide bootstrap intervals, conditional on the
+validation-fitted temperature.}
+\label{fig:calibration-transfer}
+\end{figure}
+
+\subsection{Overall interpretation}
+\label{sec:results-summary}
+
+Across the completed conditions, high validation performance did not
+consistently transfer to the held-out hospital. Ordinary SimCLR had the
+highest test AUROC among the original 22 conditions, whereas
+hospital-diverse context swapping had the highest validation AUROC and
+substantially lower test AUROC. Context interventions revealed
+model-specific sensitivity, and hospital-direction removal changed some
+training-only hospital probes, but neither result established improved
+out-of-hospital prediction. The primary projection interaction was
+inconclusive, and the balanced classifier performed poorly on test.
+Calibration and operating-point analyses further show that ranking,
+probability calibration, and threshold transfer are distinct outcomes.
+All uncertainty intervals reported here are conditional on the observed
+training run and hospital pair; they do not capture variation across
+independent training seeds or a population of hospitals.
